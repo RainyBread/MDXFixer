@@ -67,9 +67,12 @@ def expected_mdd():
 
 
 def main():
+    global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
+    ap.add_argument("--root", default=OUT, help="directory containing <name>/<name>.mdx")
     args = ap.parse_args()
+    OUT = os.path.abspath(args.root)
     path = os.path.join(OUT, "eblib_verify.csv")
     rows = []
     done = set()

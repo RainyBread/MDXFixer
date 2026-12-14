@@ -2,10 +2,12 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mdxfix.converter import (ART_PREFIX, LINK_PREFIX, STUBQ, Converter)
+from mdxfix.converter import (ART_PREFIX, LINK_PREFIX, STUBQ, Converter,
+                              ebwin4_search_path)
 
 
 def make_converter():
@@ -32,6 +34,22 @@ class ChooseRecordsTests(unittest.TestCase):
         self.assertEqual(c.multi_links[b"multi"], ["a", "b"])
 
 
+class SearchPathTests(unittest.TestCase):
+    def test_full_encoding(self):
+        self.assertEqual(
+            ebwin4_search_path("absorbing (52)"),
+            "/word/%61%62%73%6F%72%62%69%6E%67%20%28%35%32%29",
+        )
+        self.assertTrue(ebwin4_search_path("あ").startswith("/word/%E3%81%82"))
+
+    def test_long_target_fallback(self):
+        c = make_converter()
+        c.records = {}
+        c.link_alias = {}
+        href = c.search_href("x" * 257)
+        self.assertTrue(href.startswith("entry://mk-link-"))
+
+
 class TransformTests(unittest.TestCase):
     def test_clean_and_rewrite(self):
         c = make_converter()
@@ -44,7 +62,8 @@ class TransformTests(unittest.TestCase):
                                   fix_links=True)
         self.assertNotIn("<script", out)
         self.assertNotIn("mk-article-search", out)
-        self.assertIn('href="entry://mk-link-', out)
+        self.assertIn('href="/word/%E3%81%82"', out)
+        self.assertEqual(urllib.parse.unquote("/word/%E3%81%82"[6:]), "あ")
 
     def test_minimal_transform(self):
         c = make_converter()

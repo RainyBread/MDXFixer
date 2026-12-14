@@ -35,6 +35,8 @@ def _summary(result):
         f"dup={result.get('duplicate_keys', '?')} "
         f"alias_miss={result.get('missing_alias_targets', '?')} "
         f"href_miss={result.get('missing_entry_hrefs', '?')} "
+        f"word_miss={result.get('missing_word_hrefs', '?')} "
+        f"mk_link={result.get('mk_link_hrefs', '?')} "
         f"nonascii={result.get('problems', {}).get('nonascii_entry_href', 0)} "
         f"res_miss={result.get('missing_resource_refs', '?')}"
     )
@@ -54,6 +56,8 @@ def _bad(result, mode_key=None):
     )
     if mode_key in ("full", "index", "links"):
         bad = bad or bool(result.get("missing_entry_hrefs", 0))
+        bad = bad or bool(result.get("missing_word_hrefs", 0))
+        bad = bad or bool(result.get("mk_link_hrefs", 0))
         bad = bad or bool(problems.get("nonascii_entry_href", 0))
     if mode_key in ("full", "css"):
         bad = bad or bool(forbidden)
@@ -125,7 +129,7 @@ def _cmd_audit(args):
     for mdx in files:
         try:
             result = audit_mdx(str(mdx), str(mdx.parent), str(mdx.parent))
-            bad = _bad(result)
+            bad = _bad(result, "full") if getattr(args, "strict", False) else _bad(result)
             problems += 1 if bad else 0
             print(f"{'!!' if bad else 'ok'} {mdx}")
             print("   ", _summary(result))
@@ -188,6 +192,8 @@ def build_parser():
 
     p = sub.add_parser("audit", help="校验 MDX（不写出）")
     p.add_argument("paths", nargs="+", help=".mdx 文件或目录")
+    p.add_argument("--strict", action="store_true",
+                   help="按 full 模式标准检查 /word/ 与 mk-link 链接")
     p.set_defaults(func=_cmd_audit)
 
     p = sub.add_parser("modes", help="列出修复模式")

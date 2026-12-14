@@ -139,6 +139,15 @@ def xml_attr_escape(s):
     return s.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
 
 
+def ebwin4_search_path(key):
+    """Return an EBWin4 ``/word/`` path that survives bword2 unescaping.
+
+    EBWin4 only calls Uri.UnescapeDataString when the value starts with '%',
+    so every UTF-8 byte must be percent-encoded (not just special chars).
+    """
+    return "/word/" + "".join(f"%{b:02X}" for b in key.encode("utf-8"))
+
+
 class Converter:
     def __init__(self, mdx_path, out_dir, css_extra=(), keep_fonts=True, verbose=True,
                  record_size=512 * 1024, key_size=128 * 1024):
@@ -296,6 +305,18 @@ class Converter:
             target = self.alias_raw[tb]
             tb = target.encode("utf-8")
 
+    def search_href(self, key):
+        """Return the href value for a target key.
+
+        EBWin4's DoSearch ignores queries longer than 256 characters, so such
+        keys keep the legacy opaque @@@LINK alias as a fallback.
+        """
+        if key and len(key) <= 256:
+            return ebwin4_search_path(key)
+        if not key:
+            return "#"
+        return "entry://" + self.link_alias_key(key)
+
     def rewrite_href(self, raw):
         keep = 'href="' + raw + '"'
         text = html.unescape(raw)
@@ -305,7 +326,7 @@ class Converter:
         if rest.startswith(":monokakido-search"):
             self.stats["href_search_launcher"] += 1
             return keep
-        target, sep, frag = rest.partition("#")
+        target = rest.partition("#")[0]
         target = urllib.parse.unquote(target)
         if not target:
             return keep
@@ -315,14 +336,10 @@ class Converter:
             if len(self.missing_targets) < 50:
                 self.missing_targets[f"href -> {target!r}"] += 1
             return keep
-        alias = self.link_alias_key(final)
-        new = "entry://" + alias
-        if sep:
-            new += "#" + frag
         self.stats["href_rewritten"] += 1
         if target != final:
             self.stats["href_via_alias"] += 1
-        return 'href="' + new + '"'
+        return 'href="' + self.search_href(final) + '"'
 
     def transform_article(self, s, clean_runtime=True, clean_css=True,
                           fix_links=True):
@@ -477,12 +494,23 @@ class Converter:
         self._result_pages[query] = cands
         return rk
 
+    def page_key_for(self, query, cands):
+        """Prefer a page record under the original query key."""
+        qb = query.encode("utf-8")
+        if qb not in self.records and query and len(query) <= 256:
+            self.records[qb] = self.result_page(query, cands)
+            return query
+        rec = self.records.get(qb)
+        if isinstance(rec, str) and not rec.startswith(LINK_PREFIX):
+            return query
+        return self.result_key(query, cands)
+
     def resolve_leftover_hrefs(self):
         """Give every remaining entry:// link a working target.
 
-        Resolvable targets (including recovered stub keys) become ASCII
-        aliases; search-like targets become a local result page; anything
-        else is turned into a plain span so it cannot produce a blank lookup.
+        Resolvable targets become EBWin4 ``/word/`` searches; search-like
+        targets become a local result page; anything else is turned into a
+        plain span so it cannot produce a blank lookup.
         """
         if not hasattr(self, "exact_index"):
             self.build_recovery_index()
@@ -502,10 +530,8 @@ class Converter:
             if not text.startswith("entry://"):
                 return m.group(0)
             rest = text[len("entry://"):]
-            target, sep, frag = rest.partition("#")
+            target = rest.partition("#")[0]
             target = urllib.parse.unquote(target)
-            if target.startswith(("mk-link-", "mk-result-")):
-                return m.group(0)
             if (not target or target == "@" or target.startswith("MONOKAKIDO:")
                     or target.startswith(":monokakido-search")):
                 neutral += 1
@@ -522,18 +548,18 @@ class Converter:
             elif final is None and tb in self.multi_links:
                 final = target
             if final is not None:
-                new = "entry://" + self.link_alias_key(final)
+                new = self.search_href(final)
                 alias += 1
                 return ('<a' + pre + 'href="' + new + '"' + post + '>'
                         + inner + '</a>')
             cands = self.recovery_candidates(target)
             if len(cands) == 1:
-                new = "entry://" + self.link_alias_key(cands[0])
+                new = self.search_href(cands[0])
                 alias += 1
                 return ('<a' + pre + 'href="' + new + '"' + post + '>'
                         + inner + '</a>')
             if cands:
-                new = "entry://" + self.result_key(target, cands)
+                new = self.search_href(self.page_key_for(target, cands))
                 page += 1
                 return ('<a' + pre + 'href="' + new + '"' + post + '>'
                         + inner + '</a>')
@@ -556,9 +582,8 @@ class Converter:
         esc = html.escape
         rows = []
         for t in targets:
-            alias = self.link_alias_key(t)
             rows.append(
-                f'<li><a href="entry://{alias}">{esc(t)}</a></li>'
+                f'<li><a href="{self.search_href(t)}">{esc(t)}</a></li>'
             )
         return (
             '<link rel="stylesheet" type="text/css" href="style.css"/>'

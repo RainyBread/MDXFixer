@@ -31,33 +31,32 @@ MDX 的 key 是查询索引。MONOKAKIDO 导出会把同一个搜索词写成“
 5. `transform()`：按模式清理 HTML、重写 `entry://` 链接。
 6. `recover_stubs()`：用正文 key 的表面形式、英文对译标签、拉丁词形变化恢复占位词；
    一个候选 → 别名，多个候选 → 静态结果页。
-7. `resolve_leftover_hrefs()`：处理剩余链接；可恢复的转 ASCII 别名/结果页，无法恢复的
-   转为普通 `<span>`，避免点击后出现空结果。
-8. `add_multi_link_pages()` / `add_link_aliases()`：补齐结果页与 ASCII 别名记录。
+7. `resolve_leftover_hrefs()`：处理剩余链接；可恢复的转 `/word/` 搜索链接/结果页，
+   无法恢复的转为普通 `<span>`，避免点击后出现空结果。
+8. `add_multi_link_pages()` / `add_link_aliases()`：补齐结果页；仅对超过 256 字符的
+   目标保留 `@@@LINK` 回退别名。
 9. `build_css()` / `write_mdx()` / `link_resources()`：写 MDX，复制/硬链接 MDD、CSS、图标。
 
-## ASCII 链接别名
+## EBWin4 `/word/` 搜索链接
 
 原文链接可能是：
 
 ```html
-<a href="entry://%E3%81%93%E3%81%93%E3%82%8D">...</a>
+<a href="entry://absorbing%20%2852%29">...</a>
 ```
 
 转换后：
 
 ```html
-<a href="entry://mk-link-746941d0a21cf5c4">...</a>
+<a href="/word/%61%62%73%6F%72%62%69%6E%67%20%28%35%32%29">...</a>
 ```
 
-并增加记录：
+`/word/` 是 EBWin4 的伪协议：点击后 EBWin4 对目标词执行检索，检索框/标题显示目标词
+（如 `absorbing (52)`），而不是内部别名哈希。目标必须**逐字节**百分号编码（包括 ASCII
+字母），因为 EBWin4 只在字符串以 `%` 开头时调用 `Uri.UnescapeDataString`。
 
-```text
-mk-link-746941d0a21cf5c4 -> @@@LINK=こころ【心】 名
-```
-
-别名由目标 key 的 BLAKE2b 哈希生成，稳定且纯 ASCII，避免 EBWin4 对百分号编码 key 的
-查询退化。
+超过 256 字符的目标会被 EBWin4 的 `DoSearch` 忽略，这种极少数情况回退为
+`entry://mk-link-<hash>` + `@@@LINK`。当前 109 本词典的目标均在 256 字符以内。
 
 ## MDD 资源
 

@@ -43,6 +43,8 @@ def ref_paths(value):
     m = re.match(r"^sound:[/\\]*(.+)$", v, re.I)
     if m:
         v = m.group(1)
+    if v.startswith("/word/"):
+        return  # EBWin4 search pseudo-link, not a resource
     v = v.split("#", 1)[0].split("?", 1)[0]
     if not v:
         return

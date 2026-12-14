@@ -27,7 +27,7 @@ class CliTests(unittest.TestCase):
     def test_version(self):
         p = self.run_cli("--version")
         self.assertEqual(p.returncode, 0)
-        self.assertIn("0.1.0", p.stdout)
+        self.assertIn("0.2.0", p.stdout)
 
 
 if __name__ == "__main__":

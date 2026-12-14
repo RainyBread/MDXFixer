@@ -5,6 +5,7 @@ import collections
 import os
 import re
 import sys
+import urllib.parse
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 from mdict_utils.base.readmdict import MDX
@@ -46,6 +47,8 @@ def validate(mdx_path):
             for h in HREF.findall(s):
                 if h.startswith("#"):
                     scheme = "anchor"
+                elif h.startswith("/word/"):
+                    scheme = "word"
                 elif "://" in h:
                     scheme = h.split(":", 1)[0]
                 else:
@@ -62,8 +65,9 @@ def validate(mdx_path):
     dups = sum(1 for c in keys.values() if c > 1)
     missing_alias = sum(1 for t in aliases.values() if t not in articles)
     missing_href = 0
-    for k, v in aliases.items():
-        pass
+    missing_word_href = 0
+    word_hrefs = 0
+    mk_link_hrefs = 0
     # second pass for href targets (needs full key set)
     keyset = set(keys)
     for k, v in m.items():
@@ -72,11 +76,18 @@ def validate(mdx_path):
         s = v.decode("utf-8", "replace")
         for h in HREF.findall(s):
             if h.startswith("entry://"):
-                t = h[8:].split("#", 1)[0].encode("utf-8")
-                if t not in keyset:
+                t = h[8:].split("#", 1)[0]
+                if t.startswith("mk-link-"):
+                    mk_link_hrefs += 1
+                if t.encode("utf-8") not in keyset:
                     missing_href += 1
-                elif any(ord(c) > 127 for c in h[8:].split("#", 1)[0]):
+                elif any(ord(c) > 127 for c in t):
                     problems["nonascii_entry_href"] += 1
+            elif h.startswith("/word/"):
+                word_hrefs += 1
+                t = urllib.parse.unquote(h[6:])
+                if t.encode("utf-8") not in keyset:
+                    missing_word_href += 1
     d = os.path.dirname(mdx_path)
     out = {
         "mdx": mdx_path,
@@ -92,6 +103,9 @@ def validate(mdx_path):
         "missing_alias_targets": missing_alias,
         "missing_entry_hrefs": missing_href,
         "entry_hrefs": hrefs.get("entry", 0),
+        "word_hrefs": word_hrefs,
+        "missing_word_hrefs": missing_word_href,
+        "mk_link_hrefs": mk_link_hrefs,
         "href_schemes": dict(hrefs),
         "stylesheet_links": dict(css_files),
         "problems": dict(problems),

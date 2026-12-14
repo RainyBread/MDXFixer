@@ -38,9 +38,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\ebwin4\eblib_query.ps1
   -Mdx "D:\fixed\旺文社古語辞典\旺文社古語辞典.mdx" -Word "こころ" -TitlesOnly
 ```
 
-批量验证脚本 `tools/ebwin4/verify_eblib.py` 默认读取本次项目的 `_fixed_all`，其他项目请修改
-`OUT` 或按脚本中的路径调整。它只执行加载 + 精确检索，不调用 `GetText()`；后者在部分
-图片/音频条目上会让 EBLibCLR 原生崩溃。
+批量验证脚本 `tools/ebwin4/verify_eblib.py` 默认读取本次项目的 `_fixed_all`，其他目录用
+`--root` 指定：
+
+```bat
+python tools\ebwin4\verify_eblib.py --root "D:\fixed"
+```
+
+它只执行加载 + 精确检索，不调用 `GetText()`；后者在部分图片/音频条目上会让 EBLibCLR
+原生崩溃。
 
 说明：词典显示名来自文件名词干，而不是 MDX 头部的 `Title`，所以按词典原名重命名文件是
 有实际意义的。
@@ -62,5 +68,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\ebwin4\eblib_query.ps1
 - 用 `mdfix.py audit` 查看 `res_miss`。
 
 **点击链接没有反应**
-- `full`/`links` 模式会把可恢复的链接转成 ASCII 别名；
+- `full`/`links` 模式会把可恢复的链接转成 EBWin4 可检索的 `/word/` 链接；
 - 无法恢复的链接会被转为普通文本，避免出现空查询页。
