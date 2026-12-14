@@ -1,0 +1,84 @@
+# 架构与修复原理
+
+## 输入结构
+
+一份 MONOKAKIDO 词典通常包含：
+
+```text
+词典目录/
+  词典.mdx          正文、@@@LINK 别名、JS 搜索占位
+  词典.mdd          主资源包
+  词典.1.mdd ...    分卷资源包（图片/音频/字体/PDF）
+  style.css         正文样式
+  词典.css          EBWin4 词典个别 CSS 兜底
+  *.css             附录、结果列表等共享样式
+  settings.ini
+  词典.png          图标
+```
+
+MDX 的 key 是查询索引。MONOKAKIDO 导出会把同一个搜索词写成“JS 占位记录”，
+同时正文/别名也可能使用同一个 key；EBWin4 先命中占位记录，于是显示空白页。
+
+## 处理流水线
+
+`mdxfix/converter.py` 的 `Converter`：
+
+1. `read()`：读取全部记录，按 key 分组。
+2. `choose_records()`：每个 key 只保留一个记录，优先级
+   `正文 > @@@LINK > 其他`；纯 JS 占位 key 进入 `stub_keys` 待恢复。
+3. `resolve_aliases()`：解析别名链，删除悬空/循环别名。
+4. `resolve_multi_links()`：一个 key 有多个 `@@@LINK` 目标时，生成静态结果页。
+5. `transform()`：按模式清理 HTML、重写 `entry://` 链接。
+6. `recover_stubs()`：用正文 key 的表面形式、英文对译标签、拉丁词形变化恢复占位词；
+   一个候选 → 别名，多个候选 → 静态结果页。
+7. `resolve_leftover_hrefs()`：处理剩余链接；可恢复的转 ASCII 别名/结果页，无法恢复的
+   转为普通 `<span>`，避免点击后出现空结果。
+8. `add_multi_link_pages()` / `add_link_aliases()`：补齐结果页与 ASCII 别名记录。
+9. `build_css()` / `write_mdx()` / `link_resources()`：写 MDX，复制/硬链接 MDD、CSS、图标。
+
+## ASCII 链接别名
+
+原文链接可能是：
+
+```html
+<a href="entry://%E3%81%93%E3%81%93%E3%82%8D">...</a>
+```
+
+转换后：
+
+```html
+<a href="entry://mk-link-746941d0a21cf5c4">...</a>
+```
+
+并增加记录：
+
+```text
+mk-link-746941d0a21cf5c4 -> @@@LINK=こころ【心】 名
+```
+
+别名由目标 key 的 BLAKE2b 哈希生成，稳定且纯 ASCII，避免 EBWin4 对百分号编码 key 的
+查询退化。
+
+## MDD 资源
+
+文章中的资源路径（如 `graphics/foo.svg`、`sound://audio/x.aac`、`fonts/system/x.otf`）会
+按 MDD 内部路径（反斜杠、无前导斜杠）检查。`sound://` 是 MDict 的音频 scheme，EBWin4
+原生支持；资源实际存放于 `.mdd` 分卷。
+
+## 模块
+
+| 文件 | 职责 |
+|---|---|
+| `mdxfix/converter.py` | 读取、去重、链接重写、占位恢复、写 MDX/MDD 配套 |
+| `mdxfix/validator.py` | 结构校验（重复 key、别名、href、残留标记） |
+| `mdxfix/audit.py` | 在 validator 之上检查 MDD 资源引用 |
+| `mdxfix/discovery.py` | 递归发现 `.mdx`、计算默认输出目录 |
+| `mdxfix/modes.py` | 模式预设（阶段开关） |
+| `mdxfix/cli.py` | 交互向导与 `fix` / `audit` / `modes` 子命令 |
+| `convert.py` / `validate.py` | 旧命令行兼容薄壳 |
+
+## 输出约定
+
+- 输出 MDX 文件名与输入相同，因此 MDD 分卷、`<词典名>.css`、图标仍按词干配对。
+- `style.css` 与 `<词典名>.css` 始终写在输出目录。
+- MDD 优先硬链接（同卷），不能硬链接时复制；源文件不变。

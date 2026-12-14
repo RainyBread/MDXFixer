@@ -1,0 +1,210 @@
+"""Command-line interface for mdfix."""
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .audit import audit_mdx
+from .converter import Converter
+from .discovery import default_output_dir, find_mdx
+from .modes import MODE_ORDER, MODES, get_mode
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+BANNER = "MDX 词典修复工具 (mdfix)"
+
+
+def _mode_help():
+    lines = []
+    for i, key in enumerate(MODE_ORDER, 1):
+        m = MODES[key]
+        lines.append(f"  {i}. {m.label:<8} ({key})")
+        lines.append(f"     {m.description}")
+    return "\n".join(lines)
+
+
+def _summary(result):
+    if not result:
+        return ""
+    return (
+        f"records={result.get('records', '?')} "
+        f"articles={result.get('articles', '?')} "
+        f"aliases={result.get('aliases', '?')} "
+        f"dup={result.get('duplicate_keys', '?')} "
+        f"alias_miss={result.get('missing_alias_targets', '?')} "
+        f"href_miss={result.get('missing_entry_hrefs', '?')} "
+        f"nonascii={result.get('problems', {}).get('nonascii_entry_href', 0)} "
+        f"res_miss={result.get('missing_resource_refs', '?')}"
+    )
+
+
+def _bad(result, mode_key=None):
+    """Return True if the audit found something the selected mode must fix."""
+    if result is None:
+        return False
+    problems = result.get("problems", {})
+    forbidden = sum(v for k, v in problems.items()
+                    if k.startswith("forbidden:")) + problems.get("stub_record", 0)
+    bad = bool(
+        result.get("duplicate_keys", 0)
+        or result.get("missing_alias_targets", 0)
+        or result.get("missing_resource_refs", 0)
+    )
+    if mode_key in ("full", "index", "links"):
+        bad = bad or bool(result.get("missing_entry_hrefs", 0))
+        bad = bad or bool(problems.get("nonascii_entry_href", 0))
+    if mode_key in ("full", "css"):
+        bad = bad or bool(forbidden)
+    return bad
+
+
+def _run_fix(paths, mode_key, out_root=None, overwrite=False, dry_run=False,
+             do_audit=True, quiet=False):
+    mode = get_mode(mode_key)
+    if mode.key == "audit":
+        return _cmd_audit(argparse.Namespace(paths=paths))
+    files = find_mdx(paths)
+    if not files:
+        print("未找到 .mdx 文件。", file=sys.stderr)
+        return 1
+    print(f"找到 {len(files)} 本词典；模式：{mode.label} ({mode.key})")
+    ok = bad = skipped = 0
+    used_out = set()
+    for i, mdx in enumerate(files, 1):
+        out_dir = default_output_dir(mdx, out_root)
+        key = str(out_dir).lower()
+        if key in used_out:
+            out_dir = out_dir.with_name(out_dir.name + "_" + mdx.stem)
+            key = str(out_dir).lower()
+        used_out.add(key)
+        print(f"\n[{i}/{len(files)}] {mdx}")
+        print(f"  -> {out_dir}")
+        if out_dir.exists() and not overwrite:
+            print("  输出目录已存在，跳过（使用 --overwrite 覆盖）。")
+            skipped += 1
+            continue
+        if dry_run:
+            print("  dry-run：不写出。")
+            ok += 1
+            continue
+        t0 = time.time()
+        try:
+            c = Converter(str(mdx), str(out_dir), verbose=not quiet)
+            c.run(mode.key)
+            out_mdx = out_dir / (mdx.stem + ".mdx")
+            result = None
+            if do_audit and mode.write:
+                result = audit_mdx(str(out_mdx), str(mdx.parent), str(out_dir))
+                print("  校验:", _summary(result))
+            if _bad(result, mode.key):
+                bad += 1
+                print("  警告：校验发现该模式应修复但仍有遗留的问题，请查看上方计数。")
+            else:
+                ok += 1
+            print(f"  用时 {time.time() - t0:.1f}s")
+        except Exception as e:
+            bad += 1
+            print(f"  失败：{type(e).__name__}: {e}", file=sys.stderr)
+    print(f"\n完成：成功 {ok}，异常/警告 {bad}，跳过 {skipped}。")
+    return 0 if bad == 0 else 1
+
+
+def _cmd_fix(args):
+    return _run_fix(args.paths, args.mode, args.out, args.overwrite,
+                    args.dry_run, not args.no_audit, args.quiet)
+
+
+def _cmd_audit(args):
+    files = find_mdx(args.paths)
+    if not files:
+        print("未找到 .mdx 文件。", file=sys.stderr)
+        return 1
+    problems = 0
+    for mdx in files:
+        try:
+            result = audit_mdx(str(mdx), str(mdx.parent), str(mdx.parent))
+            bad = _bad(result)
+            problems += 1 if bad else 0
+            print(f"{'!!' if bad else 'ok'} {mdx}")
+            print("   ", _summary(result))
+        except Exception as e:
+            problems += 1
+            print(f"!! {mdx}: {type(e).__name__}: {e}", file=sys.stderr)
+    return 0 if problems == 0 else 1
+
+
+def _cmd_modes(args):
+    print(_mode_help())
+    return 0
+
+
+def _interactive():
+    print(BANNER)
+    print("=" * 50)
+    raw = input("词典位置（.mdx 文件或包含词典的目录，可输入多个用 ; 分隔）：").strip()
+    if not raw:
+        print("未输入路径。")
+        return 1
+    paths = [p.strip().strip('"') for p in raw.split(";") if p.strip()]
+    print("\n修复模式：")
+    print(_mode_help())
+    choice = input(f"选择模式 [1={MODES['full'].label}]：").strip() or "1"
+    try:
+        mode_key = MODE_ORDER[int(choice) - 1]
+    except (ValueError, IndexError):
+        print("无效选择。")
+        return 1
+    if mode_key == "audit":
+        return _cmd_audit(argparse.Namespace(paths=paths))
+    out_raw = input("输出根目录（回车则输出到各词典目录旁）：").strip().strip('"')
+    out_root = out_raw or None
+    answer = input("开始处理？[Y/n]：").strip().lower()
+    if answer not in ("", "y", "yes"):
+        print("已取消。")
+        return 0
+    return _run_fix(paths, mode_key, out_root)
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        prog="mdfix",
+        description="批量修复 MDX 词典的索引、空白查询、内部链接与样式问题。",
+    )
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="command")
+
+    p = sub.add_parser("fix", help="修复 MDX 词典")
+    p.add_argument("paths", nargs="+", help=".mdx 文件或包含词典的目录")
+    p.add_argument("--mode", default="full", choices=MODE_ORDER,
+                   help="修复模式（默认 full）")
+    p.add_argument("--out", default=None, help="批量输出根目录")
+    p.add_argument("--overwrite", action="store_true", help="覆盖已存在的输出目录")
+    p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
+    p.add_argument("--no-audit", action="store_true", help="转换后不做校验")
+    p.add_argument("--quiet", action="store_true", help="减少转换日志")
+    p.set_defaults(func=_cmd_fix)
+
+    p = sub.add_parser("audit", help="校验 MDX（不写出）")
+    p.add_argument("paths", nargs="+", help=".mdx 文件或目录")
+    p.set_defaults(func=_cmd_audit)
+
+    p = sub.add_parser("modes", help="列出修复模式")
+    p.set_defaults(func=_cmd_modes)
+    return ap
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        return _interactive()
+    args = build_parser().parse_args(argv)
+    if not getattr(args, "func", None):
+        build_parser().print_help()
+        return 1
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

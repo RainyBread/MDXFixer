@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Generated / local artifacts
+out/
+probe/
+ebwin4portable/
+chm/
+config_backup/
+tests/tmp*/
+tests/reg/
+tests/fixtures/*.mdx
+*.log
+
+# Dictionary data (never commit)
+*.mdx
+*.mdd
+*.mdd.*
+
+# GUI screenshots / local captures
+gui_*.png
+screenshot*.png
