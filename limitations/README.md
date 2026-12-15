@@ -59,6 +59,8 @@
    — audit 未解析别名链，把可解析的 140 条链式别名误报为 `alias_miss`
 9. [09-rename-mdx-css-reference.md](09-rename-mdx-css-reference.md)
    — rename 重命名 `<旧词干>.css` 但不改写 MDX 正文中的 `<link href="<旧词干>.css">`
+10. [10-cross-reader-compatibility.md](10-cross-reader-compatibility.md)
+   — 修复后 5 本的 EBWin4 / GoldenDict / MDict 兼容性检查（外置 CSS 未入 MDD 的风险与结论）
 
 
 ## 工具扩展状态（mdfix 0.5.0）

@@ -26,3 +26,6 @@ tests/fixtures/*.mdx
 # GUI screenshots / local captures
 gui_*.png
 screenshot*.png
+
+# Limitation
+/limitations/mdict3_*
