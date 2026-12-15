@@ -38,6 +38,8 @@ ART_PREFIX = b'<link rel="stylesheet" href="monokakido-search/shortcut.css"'
 STUBQ = b"<div data-mk-search-query"
 STUBR = b"<div data-mk-search-route"
 LINK_PREFIX = b"@@@LINK="
+AUX_MARKER = b"data-mk-dynamic-command"
+MULTI_ARTICLE_SEP = b'<hr class="mdxfix-multi-article-sep"/>'
 
 BRACKETS = [("【", "】"), ("［", "］"), ("〔", "〕"), ("(", ")"), ("（", "）"),
             ("[", "]"), ("{", "}"), ("〈", "〉"), ("《", "》")]
@@ -117,6 +119,13 @@ RE_HREF = re.compile(r'(?<![-\w])href="([^"]*)"')
 RE_A_ENTRY = re.compile(
     r'<a\b([^>]*?)href="(entry://[^"]*)"([^>]*)>(.*?)</a\s*>', re.S | re.I
 )
+# Local CSS references in article HTML (for the no-style.css fallback).
+RE_LINK_TAG = re.compile(r"<link\b[^>]*>", re.I | re.S)
+RE_ATTR_HREF = re.compile(r'\bhref\s*=\s*["\']([^"\']+)["\']', re.I)
+# ``file://images/foo.png`` style resource URLs written by some converters.
+RE_FILE_URL_ATTR = re.compile(
+    r'(\b(?:src|href|poster|data-src|data-href|data-original|data-full|'
+    r'xlink:href)\s*=\s*")(file:(?://)?[^"]*)(")', re.I)
 RE_ENG = re.compile(
     r'<span\b[^>]*data-monokakido-tag="eng"[^>]*>(.*?)</span\s*>', re.S | re.I
 )
@@ -130,13 +139,30 @@ def clean_html_text(s):
 def kind(v):
     if v.startswith(LINK_PREFIX):
         return "link"
-    if v.startswith(ART_PREFIX):
-        return "article"
     if v.startswith(STUBQ):
         return "stubq"
     if v.startswith(STUBR):
         return "stubr"
-    return "other"
+    if AUX_MARKER in v[:4096]:
+        return "aux"
+    # MONOKAKIDO articles start with ART_PREFIX, but dictionaries from other
+    # sources start with <Contents>, <link ...>, etc.  Treat every non-link,
+    # non-stub, non-auxiliary record as an article instead of relying on a
+    # fixed prefix.
+    return "article"
+
+
+def normalize_file_url(value):
+    """Turn ``file://images/a.png`` into the relative path ``images/a.png``."""
+    if not value:
+        return value
+    v = value.strip()
+    m = re.match(r"^file:(?://+)?", v, re.I)
+    if not m:
+        return v
+    rest = v[m.end():]
+    rest = rest.replace("\\", "/").lstrip("/")
+    return rest
 
 
 def xml_attr_escape(s):
@@ -159,6 +185,7 @@ class Converter:
         self.link_alias = {}
         self._link_used = set()
         self.eng_forms = collections.defaultdict(set)
+        self.neutralized_targets = collections.Counter()
 
     def log(self, msg):
         if self.verbose:
@@ -170,15 +197,33 @@ class Converter:
         self.header = {k.decode("utf-8", "replace"): v.decode("utf-8", "replace")
                        for k, v in m.header.items()}
         by_key = collections.defaultdict(list)
+        self.linked_css = []
+        seen_css = set()
         for k, v in m.items():
             self.stats["records_in"] += 1
             by_key[k].append(v)
-            if kind(v) == "article":
+            kd = kind(v)
+            if kd == "article":
                 self.stats["article_records_in"] += 1
-            elif kind(v) == "link":
+                if b"<link" in v.lower():
+                    s = v.decode("utf-8", "replace")
+                    for tag in RE_LINK_TAG.findall(s):
+                        mm = RE_ATTR_HREF.search(tag)
+                        if not mm:
+                            continue
+                        href = html.unescape(mm.group(1)).split("#", 1)[0]
+                        if (href.lower().endswith(".css")
+                                and not re.match(r"^[a-z][a-z0-9+.-]*:", href, re.I)):
+                            href = href.lstrip("./")
+                            if href and href not in seen_css:
+                                seen_css.add(href)
+                                self.linked_css.append(href)
+            elif kd == "link":
                 self.stats["link_records_in"] += 1
-            elif kind(v) in ("stubq", "stubr"):
+            elif kd in ("stubq", "stubr"):
                 self.stats["stub_records_in"] += 1
+            elif kd == "aux":
+                self.stats["aux_records_in"] += 1
         self.by_key = by_key
         self.log(f"read {self.stats['records_in']} records, {len(by_key)} keys")
 
@@ -192,12 +237,17 @@ class Converter:
         for k, values in self.by_key.items():
             arts = [v for v in values if kind(v) == "article"]
             lnks = [v for v in values if kind(v) == "link"]
-            others = [v for v in values if kind(v) == "other"]
+            auxes = [v for v in values if kind(v) == "aux"]
             if arts:
-                self.records[k] = arts[0]
+                # Keep all article records for a duplicate key: concatenate
+                # them with an explicit separator instead of dropping extras.
+                if len(arts) == 1:
+                    self.records[k] = arts[0]
+                else:
+                    self.records[k] = MULTI_ARTICLE_SEP.join(arts)
+                    self.stats["multi_article_keys"] += 1
+                    self.stats["extra_articles_merged"] += len(arts) - 1
                 self.article_keys.add(k)
-                if len(arts) > 1:
-                    self.stats["extra_articles_dropped"] += len(arts) - 1
             elif lnks:
                 targets = []
                 for v in lnks:
@@ -212,14 +262,10 @@ class Converter:
                 elif targets:
                     self.multi_links[k] = targets
                     self.stats["multi_link_keys"] += 1
-            elif others:
-                # Only keep non-JS "other" records; the advanced-search launcher
-                # (data-mk-dynamic-command) is useless without JS.
-                if b"data-mk-dynamic-command" not in others[0]:
-                    self.records[k] = others[0]
-                    self.stats["other_kept"] += 1
-                else:
-                    self.stats["other_dropped"] += 1
+            elif auxes:
+                # The advanced-search launcher (data-mk-dynamic-command) is
+                # useless without JS.
+                self.stats["aux_dropped"] += 1
             else:
                 self.stats["stub_keys_dropped"] += 1
                 self.stub_keys.add(k.decode("utf-8", "replace"))
@@ -231,6 +277,13 @@ class Converter:
         """Resolve alias chains and drop aliases whose target is missing/cyclic."""
         resolved = {}
         missing = []
+        total_aliases = len(self.alias_raw)
+        self.stats["aliases_in"] = total_aliases
+        if not self.article_keys and total_aliases:
+            raise RuntimeError(
+                "refusing to process: no article records detected but "
+                f"{total_aliases} aliases exist; article detection would "
+                "delete every alias")
         for k, target in self.alias_raw.items():
             seen = set()
             t = target
@@ -254,6 +307,14 @@ class Converter:
                 continue
             resolved[k] = t
             self.records[k] = (LINK_PREFIX + t.encode("utf-8"))
+        if total_aliases and missing:
+            ratio = len(missing) / total_aliases
+            if len(missing) >= 10 and ratio > 0.5:
+                sample = [k.decode("utf-8", "replace") for k in missing[:5]]
+                raise RuntimeError(
+                    "refusing to drop aliases: "
+                    f"{len(missing)}/{total_aliases} ({ratio:.0%}) alias targets "
+                    f"are missing (sample: {sample})")
         for k in missing:
             self.records.pop(k, None)
             self.alias_raw.pop(k, None)
@@ -348,6 +409,10 @@ class Converter:
         if rest.startswith(":monokakido-search"):
             self.stats["href_search_launcher"] += 1
             return keep
+        if rest.startswith("#"):
+            # Same-page fragment link: ``entry://#index`` -> ``#index``.
+            self.stats["href_fragment_rewritten"] += 1
+            return 'href="' + escape_href_attr(rest) + '"'
         target = rest.partition("#")[0]
         target = urllib.parse.unquote(target)
         if not target:
@@ -377,6 +442,14 @@ class Converter:
         if clean_css:
             s = RE_LINK_TOOLBAR_CSS.sub("", s)
         if fix_links:
+            def rewrite_file_url(m):
+                new = normalize_file_url(m.group(2))
+                if new == m.group(2):
+                    return m.group(0)
+                self.stats["file_urls_rewritten"] += 1
+                return m.group(1) + new + m.group(3)
+
+            s = RE_FILE_URL_ATTR.sub(rewrite_file_url, s)
             s = RE_HREF.sub(lambda m: self.rewrite_href(m.group(1)), s)
         return s
 
@@ -450,6 +523,14 @@ class Converter:
         if not n:
             return []
         cands = self.exact_index.get(n) or self.morph_index.get(n)
+        if not cands:
+            # Query-side loose matching: source links such as entry://육십-갑자
+            # refer to the key 육십갑자.  surface_forms() already indexes the
+            # compact form of article keys.
+            compact = compact_key(n)
+            if compact and compact != n:
+                cands = (self.exact_index.get(compact)
+                         or self.morph_index.get(compact))
         if cands:
             return sorted(cands, key=lambda x: (len(x), x))[:50]
         if (not allow_substring or len(n) < 2 or q == "@"
@@ -553,6 +634,10 @@ class Converter:
             if not text.startswith("entry://"):
                 return m.group(0)
             rest = text[len("entry://"):]
+            if rest.startswith("#"):
+                self.stats["href_fragment_rewritten"] += 1
+                return ('<a' + pre + 'href="' + escape_href_attr(rest) + '"' + post
+                        + '>' + inner + '</a>')
             target = rest.partition("#")[0]
             target = urllib.parse.unquote(target)
             if (not target or target == "@" or target.startswith("MONOKAKIDO:")
@@ -587,6 +672,7 @@ class Converter:
                 return ('<a' + pre + 'href="' + new + '"' + post + '>'
                         + inner + '</a>')
             neutral += 1
+            self.neutralized_targets[target] += 1
             return span_of(pre, post, inner)
 
         for k, v in list(self.records.items()):
@@ -602,6 +688,7 @@ class Converter:
                  f"neutralized={neutral}")
 
     def result_page(self, query, targets):
+        self._used_result_lists_css = True
         esc = html.escape
         rows = []
         for t in targets:
@@ -635,24 +722,80 @@ class Converter:
         self.stats["link_alias_records"] = len(self.link_alias)
 
     # -- CSS / header ----------------------------------------------------
+    def _read_css(self, path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
     def build_css(self):
         src_dir = os.path.dirname(self.mdx_path)
+        stem = os.path.splitext(os.path.basename(self.mdx_path))[0]
+        seen = set()
         parts = []
+        fallback_used = False
+
+        def add_css(path):
+            real = os.path.normcase(os.path.abspath(path))
+            if real in seen or not os.path.exists(path):
+                return ""
+            seen.add(real)
+            text = self._read_css(path)
+            parts.append(text)
+            return text
+
         main = os.path.join(src_dir, "style.css")
         if os.path.exists(main):
-            self.main_css = open(main, encoding="utf-8", errors="replace").read()
-            parts.append(self.main_css)
+            self.main_css = add_css(main)
         else:
             self.main_css = ""
-            self.log("WARNING: style.css not found")
+            self.log("WARNING: style.css not found; using source CSS fallback")
+            # Fall back to <stem>.css, linked CSS files, or any source CSS
+            # instead of writing an empty <stem>.css over the dictionary style.
+            stem_css = os.path.join(src_dir, stem + ".css")
+            fallback_texts = []
+            if os.path.exists(stem_css):
+                fallback_texts.append(add_css(stem_css))
+                fallback_used = True
+            for name in getattr(self, "linked_css", []):
+                path = os.path.join(src_dir, name)
+                if os.path.exists(path):
+                    t = add_css(path)
+                    if t:
+                        fallback_texts.append(t)
+                    fallback_used = True
+            if not fallback_used:
+                try:
+                    css_names = sorted(
+                        n for n in os.listdir(src_dir)
+                        if n.lower().endswith(".css")
+                        and os.path.isfile(os.path.join(src_dir, n)))
+                except OSError:
+                    css_names = []
+                for name in css_names:
+                    t = add_css(os.path.join(src_dir, name))
+                    if t:
+                        fallback_texts.append(t)
+                    fallback_used = True
+            if fallback_texts:
+                self.main_css = "\n".join(fallback_texts)
+
+        # If the source has both style.css and <stem>.css, preserve the latter
+        # content too because link_resources() rewrites <stem>.css.
+        stem_css = os.path.join(src_dir, stem + ".css")
+        if os.path.exists(stem_css):
+            add_css(stem_css)
         for name in self.css_extra:
-            p = os.path.join(src_dir, name)
-            if os.path.exists(p):
-                parts.append(open(p, encoding="utf-8", errors="replace").read())
+            if os.path.exists(os.path.join(src_dir, name)):
+                add_css(os.path.join(src_dir, name))
+            else:
+                self.log(f"WARNING: css_extra not found: {name}")
         css = "\n".join(parts)
         if not self.keep_fonts:
             css = re.sub(r"@font-face\s*\{[^}]*\}", "", css, flags=re.S)
-            self.main_css = re.sub(r"@font-face\s*\{[^}]*\}", "", self.main_css, flags=re.S)
+            self.main_css = re.sub(r"@font-face\s*\{[^}]*\}", "",
+                                   self.main_css, flags=re.S)
         self.css = css
         self.log(f"css {len(css.encode('utf-8'))} bytes")
 
@@ -712,29 +855,66 @@ class Converter:
         stem = os.path.splitext(os.path.basename(self.mdx_path))[0]
         src_dir = os.path.dirname(self.mdx_path)
         os.makedirs(self.out_dir, exist_ok=True)
-        for name in os.listdir(src_dir):
+        from .mdd import needs_header_normalize, repack_mdd
+
+        src_style = os.path.join(src_dir, "style.css")
+        src_stem_css = os.path.join(src_dir, stem + ".css")
+        for name in sorted(os.listdir(src_dir)):
             lower = name.lower()
-            if lower.endswith((".mdd", ".png", ".ini", ".css")) and (
-                name.startswith(stem) or name == "settings.ini" or lower.endswith(".css")
-            ):
-                if name in ("style.css", stem + ".css"):
-                    continue  # written below
-                src = os.path.join(src_dir, name)
-                dst = os.path.join(self.out_dir, name)
-                if os.path.exists(dst):
+            src = os.path.join(src_dir, name)
+            dst = os.path.join(self.out_dir, name)
+            if os.path.exists(dst):
+                continue
+            if lower.endswith(".mdd") and name.startswith(stem):
+                if needs_header_normalize(src):
+                    repack_mdd(src, dst, lambda _key: False, force=True)
+                    self.stats["mdd_headers_normalized"] += 1
+                    self.extra_files.append(name)
                     continue
                 try:
                     os.link(src, dst)
                 except OSError:
                     shutil.copy2(src, dst)
                 self.extra_files.append(name)
-        # EBWin4 copies/uses external CSS next to the dictionary.  style.css is
-        # what the article's <link> points at; <stem>.css is EBWin4's
-        # per-dictionary CSS hook.
-        with open(os.path.join(self.out_dir, "style.css"), "w", encoding="utf-8") as f:
-            f.write(self.main_css)
-        with open(os.path.join(self.out_dir, stem + ".css"), "w", encoding="utf-8") as f:
-            f.write(self.css)
+                continue
+            if lower.endswith((".png", ".ini", ".css")) and (
+                name.startswith(stem) or name == "settings.ini" or lower.endswith(".css")
+            ):
+                if name in ("style.css", stem + ".css"):
+                    continue  # written below
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    shutil.copy2(src, dst)
+                self.extra_files.append(name)
+        # Never overwrite a non-empty source CSS file with empty output.
+        if (os.path.exists(src_style) and os.path.getsize(src_style) > 0
+                and not self.main_css.strip()):
+            raise RuntimeError(
+                f"refusing to overwrite non-empty {src_style} with empty CSS")
+        if (os.path.exists(src_stem_css) and os.path.getsize(src_stem_css) > 0
+                and not self.css.strip()):
+            raise RuntimeError(
+                f"refusing to overwrite non-empty {src_stem_css} with empty CSS")
+        if self.main_css or os.path.exists(src_style):
+            with open(os.path.join(self.out_dir, "style.css"), "w",
+                      encoding="utf-8") as f:
+                f.write(self.main_css)
+        if self.css or os.path.exists(src_stem_css):
+            with open(os.path.join(self.out_dir, stem + ".css"), "w",
+                      encoding="utf-8") as f:
+                f.write(self.css)
+        lists_css = os.path.join(self.out_dir, "search-result-lists.css")
+        if getattr(self, "_used_result_lists_css", False) and not os.path.exists(lists_css):
+            # Generated result pages reference this stylesheet; provide a
+            # minimal fallback when the source dictionary does not ship one.
+            with open(lists_css, "w", encoding="utf-8") as f:
+                f.write(
+                    ".mk-search-results{font-family:sans-serif;line-height:1.6}"
+                    ".mk-search-results-title{font-weight:bold}"
+                    ".mk-search-results-count{margin-left:.5em;color:#666}"
+                    ".mk-search-results ul{margin:.5em 0 0 1.2em;padding:0}"
+                    ".mk-search-results li{margin:.2em 0}\n")
 
     def run(self, mode="full"):
         if isinstance(mode, str):

@@ -19,7 +19,7 @@ from mdict_utils.base.readmdict import MDX, MDD
 from mdict_utils.writer import MDictWriter
 
 from .mdd import (is_audio_key, link_or_copy, list_mdd_parts, mdd_key_stats,
-                  repack_mdd)
+                  needs_header_normalize, repack_mdd)
 
 RE_AUDIO_ANCHOR = re.compile(
     r'<a\b[^>]*href=["\']sound://[^"\']*["\'][^>]*>.*?</a\s*>', re.S | re.I)
@@ -136,6 +136,7 @@ def _audio_plan(src_dir, stem):
         else:
             final_name = "%s.%d.mdd" % (stem, next_part)
             next_part += 1
+        needs_norm = needs_header_normalize(path)
         kept.append({
             "orig_name": name,
             "final_name": final_name,
@@ -143,7 +144,8 @@ def _audio_plan(src_dir, stem):
             "src_path": path,
             "entries": entries,
             "audio_entries": audio,
-            "action": "repack" if audio else "keep",
+            "header_normalize": needs_norm,
+            "action": "repack" if (audio or needs_norm) else "keep",
             "old_size": size,
             "new_size": size,
         })
@@ -222,7 +224,7 @@ def make_noaudio_directory(src_dir, stem=None, out_dir=None, out_root=None,
     for v in kept:
         dst = os.path.join(out_dir, v["final_name"])
         if v["action"] == "repack":
-            r = repack_mdd(v["src_path"], dst, is_audio_key)
+            r = repack_mdd(v["src_path"], dst, is_audio_key, force=True)
             if r["kept"] <= 0:
                 if os.path.exists(dst):
                     os.remove(dst)

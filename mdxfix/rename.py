@@ -22,9 +22,15 @@ import csv
 import html
 import os
 import re
+import shutil
 import struct
+import tempfile
 import unicodedata
+import urllib.parse
 from pathlib import Path
+
+from mdict_utils.base.readmdict import MDX
+from mdict_utils.writer import MDictWriter
 
 INVALID_FILENAME_CHARS = str.maketrans({
     "\\": "＼", "/": "／", ":": "：", "*": "＊", "?": "？",
@@ -155,6 +161,102 @@ def find_dictionary_dirs(paths):
     return found
 
 
+RE_LINK_HREF_ATTR = re.compile(
+    r'(<link\b[^>]*?\bhref\s*=\s*)(["\'])([^"\']*)\2', re.I | re.S)
+
+
+def rewrite_css_references_in_text(text, old_stem, new_stem):
+    """Rewrite ``<link href="<old_stem>.css">`` in one HTML record."""
+    if old_stem == new_stem:
+        return text, 0
+    old_css = (old_stem + ".css").lower()
+    new_css = new_stem + ".css"
+    changed = 0
+
+    def repl(m):
+        nonlocal changed
+        quote = m.group(2)
+        raw = m.group(3)
+        value = html.unescape(raw)
+        compare = value[2:] if value.startswith("./") else value
+        if compare.lower() != old_css:
+            return m.group(0)
+        prefix = "./" if value.startswith("./") else ""
+        if "%" in raw:
+            new_value = prefix + urllib.parse.quote(new_css, safe="")
+        else:
+            new_value = prefix + new_css
+        if new_value == raw:
+            return m.group(0)
+        changed += 1
+        return m.group(1) + quote + new_value + quote
+
+    out = RE_LINK_HREF_ATTR.sub(repl, text)
+    return out, changed
+
+
+def rewrite_mdx_css_links(mdx_path, old_stem, new_stem):
+    """Update CSS <link> references in *mdx_path* when the file stem changes.
+
+    Returns the number of rewritten links.  The MDX is only rewritten when at
+    least one reference matched; records are copied otherwise unchanged.
+    """
+    if old_stem == new_stem:
+        return 0
+    m = MDX(str(mdx_path))
+    header = {k.decode("utf-8", "replace"): v.decode("utf-8", "replace")
+              for k, v in m.header.items()}
+    tmpdir = tempfile.mkdtemp(prefix="mdxfix-rename-mdx-")
+    blob = os.path.join(tmpdir, "records.bin")
+    items = []
+    changed = 0
+    try:
+        with open(blob, "wb") as f:
+            for k, v in m.items():
+                vb = v
+                if not vb.startswith(b"@@@LINK=") and b"<link" in vb.lower():
+                    try:
+                        text = vb.decode("utf-8")
+                    except UnicodeDecodeError:
+                        text = None
+                    if text is not None and "<link" in text.lower():
+                        new_text, c = rewrite_css_references_in_text(
+                            text, old_stem, new_stem)
+                        if c:
+                            changed += c
+                            vb = new_text.encode("utf-8")
+                pos = f.tell()
+                f.write(vb)
+                f.write(b"\0")
+                items.append({"key": k.decode("utf-8"), "pos": pos,
+                              "path": blob, "size": len(vb) + 1})
+        if not changed:
+            return 0
+        writer = MDictWriter(
+            items,
+            title=header.get("Title", mdx_path.stem),
+            description=header.get("Description", ""),
+            encoding="UTF-8",
+            version="2.0",
+            key_size=128 * 1024,
+            record_size=512 * 1024,
+        )
+        tmp_out = str(mdx_path) + ".mdxfix.tmp"
+        try:
+            with open(tmp_out, "wb") as f:
+                writer.write(f)
+            os.replace(tmp_out, mdx_path)
+        finally:
+            if os.path.exists(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except OSError:
+                    pass
+        return changed
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def plan_file_renames(folder, old_folder_name, old_stem, new_folder_name,
                       new_stem):
     """Return ``[(old_filename, new_filename), ...]`` for one dictionary.
@@ -275,6 +377,7 @@ def _make_entries(folders):
                 "new_stem": "",
                 "new_dir": "",
                 "files": [],
+                "mdx_css_refs": 0,
                 "status": "multi_mdx" if len(mdxs) > 1 else "no_mdx",
                 "problem": True,
             })
@@ -306,6 +409,7 @@ def _make_entries(folders):
             "new_stem": new_core,
             "new_dir": str(folder.parent / (new_core + variant)),
             "files": [],
+            "mdx_css_refs": 0,
             "status": "read_error" if read_error else "",
             "problem": bool(read_error),
             "error": read_error,
@@ -408,15 +512,28 @@ def rename_dictionaries(paths, dry_run=False, report=None):
             entry["status"] = "would_rename"
             continue
         folder_moved = False
+        files_moved = False
         try:
             if not folder_unchanged:
                 _rename_dir(old_dir, new_dir)
                 folder_moved = True
             if renames:
                 _apply_file_renames(new_dir, renames)
+                files_moved = True
+            old_css = entry["old_stem"] + ".css"
+            if any(src == old_css for src, _dst in renames):
+                new_mdx = new_dir / (entry["new_stem"] + ".mdx")
+                entry["mdx_css_refs"] = rewrite_mdx_css_links(
+                    new_mdx, entry["old_stem"], entry["new_stem"])
             entry["status"] = "ok"
             entry["problem"] = False
         except Exception as exc:
+            if files_moved:
+                try:
+                    _apply_file_renames(new_dir,
+                                        [(dst, src) for src, dst in renames])
+                except Exception:
+                    pass
             if folder_moved:
                 try:
                     _rename_dir(new_dir, old_dir)
@@ -434,7 +551,7 @@ def write_report(path, entries):
     if path.parent and not path.parent.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
     fields = ["old_dir", "old_name", "old_stem", "title", "new_name",
-              "new_stem", "status", "files_renamed"]
+              "new_stem", "status", "files_renamed", "mdx_css_refs"]
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
@@ -449,4 +566,5 @@ def write_report(path, entries):
                 "status": entry["status"],
                 "files_renamed": ";".join(
                     f"{src}->{dst}" for src, dst in entry.get("files", [])),
+                "mdx_css_refs": entry.get("mdx_css_refs", 0),
             })

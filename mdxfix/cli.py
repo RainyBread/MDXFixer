@@ -1,5 +1,6 @@
 """Command-line interface for mdfix."""
 import argparse
+import csv
 import os
 import sys
 import time
@@ -9,6 +10,7 @@ from . import __version__
 from .audit import audit_mdx
 from .converter import Converter
 from .discovery import default_output_dir, default_variant_dir, find_mdx
+from .mddnorm import normalize_mdd_directory
 from .modes import MODE_ORDER, MODES, get_mode
 from .noaudio import make_noaudio_directory
 from .rename import rename_dictionaries
@@ -43,6 +45,7 @@ def _summary(result):
         f"word_miss={result.get('missing_word_hrefs', 0)} "
         f"mk_link={result.get('mk_link_hrefs', 0)} "
         f"mdd_js={result.get('mdd_js_entries', 0)} "
+        f"mdd_hdr={len(result.get('mdd_nonstandard_headers', []))} "
         f"res_miss={result.get('missing_resource_refs', '?')}"
     )
 
@@ -58,9 +61,11 @@ def _bad(result, mode_key=None):
         result.get("duplicate_keys", 0)
         or result.get("missing_alias_targets", 0)
         or result.get("missing_resource_refs", 0)
+        or result.get("mdd_nonstandard_headers", [])
     )
     if mode_key in ("full", "index", "links"):
         bad = bad or bool(result.get("missing_entry_hrefs", 0))
+        bad = bad or bool(result.get("entry_fragment_hrefs", 0))
         bad = bad or bool(result.get("unsafe_entry_hrefs", 0))
         bad = bad or bool(result.get("word_hrefs", 0))
         bad = bad or bool(result.get("missing_word_hrefs", 0))
@@ -71,7 +76,7 @@ def _bad(result, mode_key=None):
 
 
 def _run_fix(paths, mode_key, out_root=None, overwrite=False, dry_run=False,
-             do_audit=True, quiet=False):
+             do_audit=True, quiet=False, css_extra=(), report_csv=None):
     mode = get_mode(mode_key)
     if mode.key == "audit":
         return _cmd_audit(argparse.Namespace(paths=paths))
@@ -82,6 +87,7 @@ def _run_fix(paths, mode_key, out_root=None, overwrite=False, dry_run=False,
     print(f"找到 {len(files)} 本词典；模式：{mode.label} ({mode.key})")
     ok = bad = skipped = 0
     used_out = set()
+    report_rows = []
     for i, mdx in enumerate(files, 1):
         out_dir = default_output_dir(mdx, out_root)
         key = str(out_dir).lower()
@@ -101,13 +107,24 @@ def _run_fix(paths, mode_key, out_root=None, overwrite=False, dry_run=False,
             continue
         t0 = time.time()
         try:
-            c = Converter(str(mdx), str(out_dir), verbose=not quiet)
+            c = Converter(str(mdx), str(out_dir), css_extra=tuple(css_extra or ()),
+                          verbose=not quiet)
             c.run(mode.key)
             out_mdx = out_dir / (mdx.stem + ".mdx")
             result = None
             if do_audit and mode.write:
                 result = audit_mdx(str(out_mdx), str(mdx.parent), str(out_dir))
                 print("  校验:", _summary(result))
+            for target, count in sorted(c.neutralized_targets.items()):
+                report_rows.append((str(mdx), "neutralized_entry_target",
+                                    target, count))
+            if result is not None:
+                for target, count in sorted(
+                        result.get("missing_resource_counts", {}).items()):
+                    report_rows.append((str(mdx), "resource", target, count))
+                for target, count in sorted(
+                        result.get("missing_entry_href_counts", {}).items()):
+                    report_rows.append((str(mdx), "entry_target", target, count))
             if _bad(result, mode.key):
                 bad += 1
                 print("  警告：校验发现该模式应修复但仍有遗留的问题，请查看上方计数。")
@@ -117,8 +134,22 @@ def _run_fix(paths, mode_key, out_root=None, overwrite=False, dry_run=False,
         except Exception as e:
             bad += 1
             print(f"  失败：{type(e).__name__}: {e}", file=sys.stderr)
+    if report_csv:
+        _write_report_csv(report_csv, report_rows)
+        print(f"报告：{report_csv}（{len(report_rows)} 行）")
     print(f"\n完成：成功 {ok}，异常/警告 {bad}，跳过 {skipped}。")
     return 0 if bad == 0 else 1
+
+
+def _write_report_csv(report_csv, rows):
+    path = Path(report_csv)
+    if path.parent and not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["mdx", "kind", "target", "count"])
+        for row in rows:
+            w.writerow(row)
 
 
 def _fmt_mb(n):
@@ -238,9 +269,66 @@ def _cmd_noaudio(args):
                         args.dry_run, args.quiet)
 
 
+def _run_mdd_normalize(paths, out_root=None, in_place=False, overwrite=False,
+                       dry_run=False, quiet=False):
+    files = find_mdx(paths)
+    if not files:
+        print("未找到 .mdx 文件。", file=sys.stderr)
+        return 1
+    print(f"找到 {len(files)} 本词典；功能：规范化 MDD 头 (mdd-normalize)")
+    ok = bad = skipped = 0
+    used_out = set()
+    for i, mdx in enumerate(files, 1):
+        out_dir = None if in_place else default_variant_dir(mdx, "_mdd", out_root)
+        print(f"\n[{i}/{len(files)}] {mdx}")
+        if in_place:
+            print("  原地规范化：直接重写源目录中头部不标准的 MDD")
+        else:
+            key = str(out_dir).lower()
+            if key in used_out:
+                out_dir = out_dir.with_name(out_dir.name + "_" + mdx.stem)
+                key = str(out_dir).lower()
+            used_out.add(key)
+            print(f"  -> {out_dir}")
+            if out_dir.exists() and not overwrite:
+                print("  输出目录已存在，跳过（使用 --overwrite 覆盖）。")
+                skipped += 1
+                continue
+        if dry_run:
+            print("  dry-run：不写出。")
+        try:
+            st = normalize_mdd_directory(
+                str(mdx.parent), mdx.stem,
+                out_dir=None if in_place else str(out_dir),
+                in_place=in_place, overwrite=overwrite,
+                dry_run=dry_run, verbose=not quiet)
+            if dry_run:
+                print("  计划: MDD %d 个，非标准头 %d 个（%s）"
+                      % (st["parts"], len(st["nonstandard_parts"]),
+                         ", ".join(st["nonstandard_parts"]) or "无"))
+            else:
+                print("  结果: MDD %d 个，规范化 %d 个（%s），%s -> %s"
+                      % (st["parts"], len(st["normalized_parts"]),
+                         ", ".join(st["normalized_parts"]) or "无",
+                         _fmt_mb(st["old_size"]), _fmt_mb(st["new_size"])))
+            ok += 1
+        except Exception as e:
+            bad += 1
+            print(f"  失败：{type(e).__name__}: {e}", file=sys.stderr)
+    print(f"\n完成：成功 {ok}，异常/警告 {bad}，跳过 {skipped}。")
+    return 0 if bad == 0 else 1
+
+
+def _cmd_mdd_normalize(args):
+    return _run_mdd_normalize(args.paths, args.out, args.in_place,
+                              args.overwrite, args.dry_run, args.quiet)
+
+
 def _cmd_fix(args):
     return _run_fix(args.paths, args.mode, args.out, args.overwrite,
-                    args.dry_run, not args.no_audit, args.quiet)
+                    args.dry_run, not args.no_audit, args.quiet,
+                    getattr(args, "css_extra", None) or (),
+                    getattr(args, "report_csv", None))
 
 
 def _run_rename(paths, dry_run=False, report=None):
@@ -299,6 +387,7 @@ def _cmd_audit(args):
         print("未找到 .mdx 文件。", file=sys.stderr)
         return 1
     problems = 0
+    report_rows = []
     for mdx in files:
         try:
             result = audit_mdx(str(mdx), str(mdx.parent), str(mdx.parent))
@@ -306,9 +395,22 @@ def _cmd_audit(args):
             problems += 1 if bad else 0
             print(f"{'!!' if bad else 'ok'} {mdx}")
             print("   ", _summary(result))
+            for target, count in sorted(
+                    result.get("missing_resource_counts", {}).items()):
+                report_rows.append((str(mdx), "resource", target, count))
+            for target, count in sorted(
+                    result.get("missing_entry_href_counts", {}).items()):
+                report_rows.append((str(mdx), "entry_target", target, count))
+            for name in result.get("mdd_nonstandard_headers", []):
+                report_rows.append((str(mdx), "mdd_header",
+                                    name, result.get("mdd_encrypted_values", {}).get(name, "")))
         except Exception as e:
             problems += 1
             print(f"!! {mdx}: {type(e).__name__}: {e}", file=sys.stderr)
+    report_csv = getattr(args, "report_csv", None)
+    if report_csv:
+        _write_report_csv(report_csv, report_rows)
+        print(f"报告：{report_csv}（{len(report_rows)} 行）")
     return 0 if problems == 0 else 1
 
 
@@ -321,7 +423,8 @@ def _interactive():
     print(BANNER)
     print("=" * 50)
     print("提示：词典瘦身请用 `mdfix.py slim`，无音频版本请用 `mdfix.py noaudio`，"
-          "按 MDX 标题重命名请用 `mdfix.py rename`。")
+          "按 MDX 标题重命名请用 `mdfix.py rename`，MDD 头规范化请用 "
+          "`mdfix.py mdd-normalize`。")
     raw = input("词典位置（.mdx 文件或包含词典的目录，可输入多个用 ; 分隔）：").strip()
     if not raw:
         print("未输入路径。")
@@ -362,6 +465,10 @@ def build_parser():
     p.add_argument("--overwrite", action="store_true", help="覆盖已存在的输出目录")
     p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
     p.add_argument("--no-audit", action="store_true", help="转换后不做校验")
+    p.add_argument("--css-extra", nargs="*", default=None,
+                   help="额外合并进 <词典名>.css 的源目录 CSS 文件名")
+    p.add_argument("--report-csv", default=None,
+                   help="输出未解析/被转成纯文本的链接及缺失资源报告 CSV")
     p.add_argument("--quiet", action="store_true", help="减少转换日志")
     p.set_defaults(func=_cmd_fix)
 
@@ -369,6 +476,8 @@ def build_parser():
     p.add_argument("paths", nargs="+", help=".mdx 文件或目录")
     p.add_argument("--strict", action="store_true",
                    help="按 full 模式标准检查 unsafe/遗留 /word/ 与 mk-link 链接")
+    p.add_argument("--report-csv", default=None,
+                   help="把缺失资源、缺失 entry 目标、非标准 MDD 头写入 CSV")
     p.set_defaults(func=_cmd_audit)
 
     p = sub.add_parser(
@@ -394,6 +503,20 @@ def build_parser():
     p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
     p.add_argument("--quiet", action="store_true", help="减少处理日志")
     p.set_defaults(func=_cmd_noaudio)
+
+    p = sub.add_parser(
+        "mdd-normalize",
+        help="规范化 MDD 头：把 Encrypted 非 No/0 的 MDD 重打包为标准头")
+    p.add_argument("paths", nargs="+", help=".mdx 文件或包含词典的目录")
+    p.add_argument("--out", default=None,
+                   help="输出根目录（默认在词典旁生成 <词典名>_mdd）")
+    p.add_argument("--in-place", action="store_true",
+                   help="原地重写源词典目录中的非标准 MDD")
+    p.add_argument("--overwrite", action="store_true",
+                   help="覆盖已存在的输出目录")
+    p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
+    p.add_argument("--quiet", action="store_true", help="减少处理日志")
+    p.set_defaults(func=_cmd_mdd_normalize)
 
     p = sub.add_parser(
         "rename", help="按 MDX 标题重命名词典文件夹与配套文件（MDX/MDD/CSS/图标）")

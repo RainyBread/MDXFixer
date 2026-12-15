@@ -13,7 +13,7 @@ import os
 import shutil
 
 from .mdd import (is_js_key, link_or_copy, list_mdd_parts, mdd_key_stats,
-                  repack_mdd)
+                  needs_header_normalize, repack_mdd)
 
 
 def _dir_size(directory):
@@ -43,6 +43,7 @@ def plan_slim(src_dir, stem):
         else:
             final_name = "%s.%d.mdd" % (stem, next_part)
             next_part += 1
+        needs_norm = needs_header_normalize(path)
         kept.append({
             "orig_name": name,
             "final_name": final_name,
@@ -50,7 +51,8 @@ def plan_slim(src_dir, stem):
             "src_path": path,
             "entries": entries,
             "js_entries": js_entries,
-            "action": "repack" if js_entries else "keep",
+            "header_normalize": needs_norm,
+            "action": "repack" if (js_entries or needs_norm) else "keep",
             "old_size": size,
             "new_size": size,
         })
@@ -121,7 +123,7 @@ def _apply_to_output(src_dir, stem, out_dir, overwrite, kept, removed, stats):
     for v in kept:
         dst = os.path.join(out_abs, v["final_name"])
         if v["action"] == "repack":
-            r = repack_mdd(v["src_path"], dst, is_js_key)
+            r = repack_mdd(v["src_path"], dst, is_js_key, force=True)
             if r["kept"] <= 0:
                 # A mixed volume that became empty is omitted.
                 if os.path.exists(dst):
@@ -145,7 +147,7 @@ def _apply_in_place(src_dir, stem, kept, removed, stats):
         for idx, v in enumerate(kept):
             if v["action"] == "repack":
                 tmp = os.path.join(src_dir, ".mdxfix-slim-%d.mdd" % idx)
-                r = repack_mdd(v["src_path"], tmp, is_js_key)
+                r = repack_mdd(v["src_path"], tmp, is_js_key, force=True)
                 if r["kept"] <= 0:
                     if os.path.exists(tmp):
                         os.remove(tmp)

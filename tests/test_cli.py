@@ -30,11 +30,12 @@ class CliTests(unittest.TestCase):
         self.assertIn("slim", p.stdout)
         self.assertIn("noaudio", p.stdout)
         self.assertIn("rename", p.stdout)
+        self.assertIn("mdd-normalize", p.stdout)
 
     def test_version(self):
         p = self.run_cli("--version")
         self.assertEqual(p.returncode, 0)
-        self.assertIn("0.4.0", p.stdout)
+        self.assertIn("0.5.0", p.stdout)
 
 
 if __name__ == "__main__":

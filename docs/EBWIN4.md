@@ -72,7 +72,23 @@ python tools\ebwin4\verify_eblib.py --root "D:\fixed"
 - 含 `' # ? % \` 的极少数目标通过近似全角别名 + `@@@LINK=` 指向正文；
 - 无法恢复的链接会被转为普通文本，避免出现空查询页。
 
+**EBWin4 无法打开词典 / MDD 头 `Encrypted="2"`**
+- 用 `python mdfix.py audit --strict <词典>` 查看 `mdd_hdr` 计数；非标准头 MDD 会被列在
+  `mdd_nonstandard_headers` / `--report-csv` 中；
+- `python mdfix.py mdd-normalize <词典>` 可单独把 MDD 重打包为 `Encrypted="No"`（默认输出
+  `<词典名>_mdd`，可加 `--in-place` 或 `--out`）；
+- `python mdfix.py fix` 现在也会在复制 MDD 时自动规范化非标准头。
+
 **词典瘦身 / 无音频版本**
 - `python mdfix.py slim <词典>`：删除纯 JS 分卷、剔除主 `.mdd` 中的 `.js` 条目并重编号；
+  同时规范化非标准 MDD 头；
 - `python mdfix.py noaudio <词典>`：生成 `<词典名>_无音频`（移除音频分卷与音频控件，其余内容不变）；
-- `python mdfix.py rename <词典或目录>`：按 MDX `Title` 重命名词典目录和配套文件；`--dry-run` 先查看计划。
+- `python mdfix.py rename <词典或目录>`：按 MDX `Title` 重命名词典目录和配套文件，并同步改写
+  MDX 正文里的 `<link href="<旧词干>.css">`；`--dry-run` 先查看计划。
+
+**非 MONOKAKIDO 词典 / 重复键 / 缺失链接**
+- 正文不再依赖 MONOKAKIDO 固定前缀；同一 key 的多条正文用分隔符合并保留；
+- 缺少 `style.css` 时保留源 `<stem>.css`/正文引用的 CSS；`file://images/...` 自动转为相对路径；
+- `entry://육십-갑자` 这类连字符差异会尝试紧凑匹配到 `육십갑자`；`entry://#index` 转为 `#index`；
+- 确实不存在的链接目标转为纯文本并出现在 `fix --report-csv` 的
+  `neutralized_entry_target` 行；缺失资源用 `audit --report-csv` 导出清单。

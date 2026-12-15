@@ -64,18 +64,45 @@ def validate(mdx_path):
                     scheme = "relative"
                 hrefs[scheme] += 1
                 if h.startswith("entry://"):
-                    t = _entry_target(h)
-                    if not t:
-                        problems["empty_entry_href"] += 1
-                    elif is_unsafe_entry_target(t):
-                        problems["unsafe_entry_href"] += 1
+                    raw = h[8:]
+                    if raw.startswith("#"):
+                        problems["entry_fragment_href"] += 1
+                    else:
+                        t = _entry_target(h)
+                        if not t:
+                            problems["empty_entry_href"] += 1
+                        elif is_unsafe_entry_target(t):
+                            problems["unsafe_entry_href"] += 1
             for tag in LINK.findall(s):
                 mm = re.search(r'href="([^"]+)"', tag)
                 if mm:
                     css_files[mm.group(1)] += 1
     dups = sum(1 for c in keys.values() if c > 1)
-    missing_alias = sum(1 for t in aliases.values() if t not in articles)
+    # Resolve alias chains like converter.resolve_aliases() so a link to
+    # another alias is not reported as dangling.
+    missing_alias = 0
+    alias_chains = 0
+    for k, target in aliases.items():
+        seen = {k}
+        cur = target
+        hops = 0
+        ok = False
+        while True:
+            if cur in articles:
+                ok = True
+                break
+            if cur in seen or hops > 32 or cur not in aliases:
+                break
+            seen.add(cur)
+            cur = aliases[cur]
+            hops += 1
+        if ok:
+            if hops > 0:
+                alias_chains += 1
+        else:
+            missing_alias += 1
     missing_href = 0
+    missing_href_counts = collections.Counter()
     missing_word_href = 0
     word_hrefs = 0
     mk_link_hrefs = 0
@@ -87,11 +114,15 @@ def validate(mdx_path):
         s = v.decode("utf-8", "replace")
         for h in HREF.findall(s):
             if h.startswith("entry://"):
+                raw = h[8:]
+                if raw.startswith("#"):
+                    continue  # same-page fragment, not a dictionary key target
                 t = _entry_target(h)
                 if t.startswith("mk-link-"):
                     mk_link_hrefs += 1
                 if t not in keyset:
                     missing_href += 1
+                    missing_href_counts[t] += 1
             elif h.startswith("/word/"):
                 word_hrefs += 1
                 t = urllib.parse.unquote(html.unescape(h[6:]))
@@ -109,9 +140,12 @@ def validate(mdx_path):
         "duplicate_keys": dups,
         "articles": len(articles),
         "aliases": len(aliases),
+        "alias_chains_resolved": alias_chains,
         "missing_alias_targets": missing_alias,
         "missing_entry_hrefs": missing_href,
+        "missing_entry_href_counts": dict(sorted(missing_href_counts.items())),
         "entry_hrefs": hrefs.get("entry", 0),
+        "entry_fragment_hrefs": problems.get("entry_fragment_href", 0),
         "word_hrefs": word_hrefs,
         "missing_word_hrefs": missing_word_href,
         "mk_link_hrefs": mk_link_hrefs,

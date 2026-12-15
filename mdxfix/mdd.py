@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import tempfile
 
 from mdict_utils.base.readmdict import MDD
@@ -31,6 +32,37 @@ def is_js_key(key):
 def is_audio_key(key):
     path = key.replace("\\", "/").lstrip("/")
     return os.path.splitext(path)[1].lower() in AUDIO_EXTS
+
+
+STANDARD_ENCRYPTED_VALUES = frozenset({"", "no", "0"})
+
+
+def read_mdd_header_attrs(path):
+    """Read the UTF-16LE XML-ish header attributes of an MDD/MDX file."""
+    with open(path, "rb") as f:
+        raw = f.read(4)
+        if len(raw) != 4:
+            return {}
+        size = struct.unpack(">I", raw)[0]
+        data = f.read(size)
+    text = data.decode("utf-16-le", "replace")
+    attrs = dict(re.findall(r'(\w+)="(.*?)"', text, re.S))
+    return attrs
+
+
+def mdd_encrypted_value(path):
+    attrs = read_mdd_header_attrs(path)
+    # Some MDX headers use a Dictionary root without Encrypted; MDD uses
+    # Library_Data.  Missing value means unencrypted/standard.
+    return attrs.get("Encrypted", "")
+
+
+def is_standard_encrypted(value):
+    return str(value or "").strip().lower() in STANDARD_ENCRYPTED_VALUES
+
+
+def needs_header_normalize(path):
+    return not is_standard_encrypted(mdd_encrypted_value(path))
 
 
 def mdd_part_number(filename, stem):
@@ -136,12 +168,13 @@ def write_mdd(path, pairs, title="", description="",
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def repack_mdd(src_path, dst_path, drop_fn, verbose=False):
+def repack_mdd(src_path, dst_path, drop_fn, verbose=False, force=False):
     """Copy an MDD to *dst_path*, dropping entries where ``drop_fn(key)``.
 
     Returns a stats dict.  If nothing is dropped no destination file is
-    written and ``kept`` equals all entries.  Written files are verified by
-    reading them back and comparing every kept entry's MD5.
+    written and ``kept`` equals all entries, unless ``force=True`` (used to
+    rewrite a non-standard ``Encrypted`` header).  Written files are verified
+    by reading them back and comparing every kept entry's MD5.
     """
     header = _mdd_header(src_path)
     tmpdir = tempfile.mkdtemp(prefix="mdxfix-repack-")
@@ -173,7 +206,7 @@ def repack_mdd(src_path, dst_path, drop_fn, verbose=False):
             "new_size": os.path.getsize(src_path),
             "written": False,
         }
-        if dropped == 0 or not items:
+        if (dropped == 0 and not force) or not items:
             if dropped and not items:
                 stats["new_size"] = 0
             return stats
