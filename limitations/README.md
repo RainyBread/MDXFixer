@@ -76,3 +76,22 @@
 | 07 | 已解决 | 查询侧紧凑匹配（去连字符/空格等）；`entry://#fragment` 转同页锚点；`fix --report-csv` 记录被转纯文本的缺失目标 |
 | 08 | 已解决 | `validator` 沿别名链追踪，链式别名不再误报 `alias_miss`，输出 `alias_chains_resolved` |
 | 09 | 已解决 | `rename` 在改名 `<旧词干>.css` 时同步改写 MDX 中 `<link href="<旧词干>.css">` |
+
+## 重新修复结果（mdfix 0.5.0，2026-12-15）
+
+已按 README 推荐流程重新执行 `fix --mode full --out fixed` + `rename fixed` + `audit --strict`，
+并用 EBWin4 EBLibCLR 验证打开与检索。产物位于 `mdict3/fixed/`，名称均按 MDX `Title`：
+
+| fixed/ 目录 | 处理结果 | 严格审计 |
+|---|---|---|
+| `どんなときどう使う日本語表現文型辞典［新装版］` | 脚本清理（1170 处）、`file://images/`→`images/`（51 处）、`entry://` 链接保持/恢复、6 个重复键处理（4 个多 `@@@LINK` 键生成结果页，2 个保留正文）、MDD 头规范化（`Encrypted="2"`→`No`，56 条目 MD5 校验）、928 别名保留、140 条链式别名解析 | ok（dup=0 alias_miss=0 href_miss=0 res_miss=0 mdd_hdr=0） |
+| `小学館 日韓辞典` | 正文识别、2030 重复键处理（1983 个多目标链接键→静态结果页，其余保留正文/去重）、35898 别名保留、CSS `<link>` 随 rename 改写（23577 处） | ok（dup=0 alias_miss=0 href_miss=0 res_miss=0） |
+| `小学館 韓日辞典` | 9436 个重复键的多条正文以 `<hr class="mdxfix-multi-article-sep"/>` 合并保留（15,906 条额外正文）；5606 处连字符差异链接紧凑匹配恢复、5 处真缺失目标转为纯文本并写入报告；CSS 回退保留 | `res_miss=17`（见 06，唯一遗留） |
+| `数え方の辞典` | 2117 处百分号编码链接改写为原始 `entry://`（含 8 个 `?` 目标转为全角别名 39 处）、6 处 `entry://#index`→`#index`、130 个多正文键合并、411 个多目标链接键→结果页、10037 别名保留、CSS `<link>` 随 rename 改写（5107 处） | ok（dup=0 alias_miss=0 href_miss=0 unsafe_href=0 res_miss=0） |
+| `表現類語辞典` | 10614 处百分号编码 `entry://` 全部改写为原始目标、11631 别名保留、CSS 保留 | ok（dup=0 alias_miss=0 href_miss=0 unsafe_href=0 res_miss=0） |
+
+- `小学館 韓日辞典` 仍是 `!!`：17 个缺失资源（6116 处引用）在源 MDD 中不存在，无法凭空
+  生成；清单已导出到 `mdict3_audit_report.csv` / `mdict3_fix_report.csv`，需从原始数据源补齐。
+- 其余报告：`mdict3_rename_map.csv`（重命名与 CSS 链接改写数量）、`mdict3_fix_report.csv`
+  （20 行缺失资源 + 4 行被转纯文本的缺失 entry 目标）、`mdict3_audit_report.csv`（17 行）。
+- 另见 03 文档末尾的根因复核补充（EBWin4 读取失败还与原文件名词干过长有关，rename 到 Title 后消除）。

@@ -54,3 +54,12 @@
 2. 可在 `audit` 中增加 `--report-csv` 输出缺失资源清单及引用次数，便于人工补齐。
 3. 可研究把 MDD 中 98,839 个未被引用的 `\NNNNNN.xml` 归类（例如作为冗余条目清理/瘦身），
    但当前 `slim` 只识别 `.js` 条目，不处理这类冗余资源。
+
+## 重跑状态（mdfix 0.5.0，2026-12-15）
+
+- `audit --report-csv` / `fix --report-csv` 已可用，清单已导出并保存在本目录：
+  `mdict3_audit_report.csv`（17 行缺失资源）、`mdict3_fix_report.csv`（含 17 项缺失资源 +
+  4 个真缺失 `entry://` 目标 `-ㄴ데다`/`-ㄴ데야`/`-ㄹ라도`/`-기로서야` 共 5 处引用被转为纯文本）。
+- `SKJ2` 修复产物已重命名为 `fixed/小学館 韓日辞典/`，除 `res_miss=17` 外严格审计全部通过
+  （`dup=0 alias_miss=0 href_miss=0 mdd_hdr=0`），EBWin4 可正常打开检索（含 `가경`、`ㄴ`）。
+- 本项仍是唯一未完全解决的问题：缺失的 `appendix\SKJ2-*.html` 与 `gaiji\*` 需从原始数据源补齐。
