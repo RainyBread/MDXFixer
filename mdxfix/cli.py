@@ -11,6 +11,7 @@ from .converter import Converter
 from .discovery import default_output_dir, default_variant_dir, find_mdx
 from .modes import MODE_ORDER, MODES, get_mode
 from .noaudio import make_noaudio_directory
+from .rename import rename_dictionaries
 from .slim import slim_dictionary
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -242,6 +243,56 @@ def _cmd_fix(args):
                     args.dry_run, not args.no_audit, args.quiet)
 
 
+def _run_rename(paths, dry_run=False, report=None):
+    print("功能：按 MDX 标题重命名词典文件夹与配套文件 (rename)")
+    entries = rename_dictionaries(paths, dry_run=dry_run, report=report)
+    if not entries:
+        print("未找到 .mdx 文件。", file=sys.stderr)
+        return 1
+    print(f"发现 {len(entries)} 本词典")
+    counts = {"ok": 0, "already_named": 0, "would_rename": 0, "problem": 0}
+    for i, entry in enumerate(entries, 1):
+        status = entry["status"]
+        problem = bool(entry.get("problem"))
+        print(f"\n[{i}/{len(entries)}] {entry['old_dir']}")
+        if status == "already_named":
+            counts["already_named"] += 1
+            print("  已是词典原名，无需修改。")
+        elif status == "would_rename":
+            counts["would_rename"] += 1
+            print(f"  dry-run：将重命名为 {entry['new_dir']}")
+            print(f"  将重命名文件 {len(entry['files'])} 个：")
+            for src, dst in entry["files"]:
+                print(f"    {src} -> {dst}")
+        elif status == "ok":
+            counts["ok"] += 1
+            print(f"  -> {entry['new_dir']}")
+            print(f"  重命名文件 {len(entry['files'])} 个：")
+            for src, dst in entry["files"]:
+                print(f"    {src} -> {dst}")
+        elif status == "multi_mdx":
+            print("  跳过：目录内有多个 .mdx 文件，无法确定唯一词典名。")
+        elif status == "target_exists":
+            print(f"  跳过：目标目录已存在 {entry['new_dir']}")
+        elif status == "read_error":
+            print(f"  失败：无法读取 MDX 头部：{entry.get('error', '')}")
+        else:
+            print(f"  失败：{status}")
+        if problem:
+            counts["problem"] += 1
+    print(
+        f"\n完成：重命名 {counts['ok']}，已符合 {counts['already_named']}，"
+        f"计划 {counts['would_rename']}，问题 {counts['problem']}。"
+    )
+    if report:
+        print(f"对照表：{report}")
+    return 0 if counts["problem"] == 0 else 1
+
+
+def _cmd_rename(args):
+    return _run_rename(args.paths, args.dry_run, args.report)
+
+
 def _cmd_audit(args):
     files = find_mdx(args.paths)
     if not files:
@@ -269,7 +320,8 @@ def _cmd_modes(args):
 def _interactive():
     print(BANNER)
     print("=" * 50)
-    print("提示：词典瘦身请用 `mdfix.py slim`，无音频版本请用 `mdfix.py noaudio`。")
+    print("提示：词典瘦身请用 `mdfix.py slim`，无音频版本请用 `mdfix.py noaudio`，"
+          "按 MDX 标题重命名请用 `mdfix.py rename`。")
     raw = input("词典位置（.mdx 文件或包含词典的目录，可输入多个用 ; 分隔）：").strip()
     if not raw:
         print("未输入路径。")
@@ -342,6 +394,16 @@ def build_parser():
     p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
     p.add_argument("--quiet", action="store_true", help="减少处理日志")
     p.set_defaults(func=_cmd_noaudio)
+
+    p = sub.add_parser(
+        "rename", help="按 MDX 标题重命名词典文件夹与配套文件（MDX/MDD/CSS/图标）")
+    p.add_argument("paths", nargs="+",
+                   help=".mdx 文件、词典目录或包含多本词典的目录")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只显示计划，不修改文件")
+    p.add_argument("--report", default=None,
+                   help="写出重命名对照 CSV（UTF-8-SIG）")
+    p.set_defaults(func=_cmd_rename)
 
     p = sub.add_parser("modes", help="列出修复模式")
     p.set_defaults(func=_cmd_modes)

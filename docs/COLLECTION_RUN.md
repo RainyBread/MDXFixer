@@ -65,4 +65,5 @@ EBWin4 点击后检索框/标题应显示目标词，而不是 `mk-link-<hash>`�
 5. `tools/ebwin4/verify_eblib.py`：EBWin4 无窗口打开/检索；
 6. `make_report.py` / `make_brief_cn.py`：生成 VALIDATION 与中文 README。
 
-新项目建议直接用 `python mdfix.py`，不再依赖 `survey.csv` 和固定目录结构。
+新项目建议直接用 `python mdfix.py`，不再依赖 `survey.csv` 和固定目录结构。其中
+`python mdfix.py rename <目录>` 已将上述第 3、4 步的标题提取与重命名规则整合为可复用命令。

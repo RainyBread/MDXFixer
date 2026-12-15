@@ -7,7 +7,8 @@
 - 搜索占位词无法命中：`data-mk-search-query` / `data-mk-search-route` 记录依赖 JS；
 - 样式/资源：`style.css`、`<词典名>.css`、`.mdd` 图片/音频/字体需要与 MDX 同目录配对；
 - **词典瘦身**：删除已无引用的纯 JS 分卷，从主 `.mdd`（及其他保留分卷）剔除全部 `.js` 条目并重编号；
-- **无音频版本**：生成 `<词典名>_无音频`，移除音频分卷与 MDX 中的音频控件。
+- **无音频版本**：生成 `<词典名>_无音频`，移除音频分卷与 MDX 中的音频控件；
+- **词典重命名**：读取 MDX 头部 `Title`，把词典目录及配套文件（MDX/MDD/CSS/图标）自动改为词典原名。
 
 工具只读取原词典，修复结果写入新目录，不修改源文件（`slim --in-place` 为显式原地模式）。
 
@@ -62,6 +63,12 @@ python mdfix.py slim "D:\fixed\旺文社古語辞典" --in-place
 
 :: 生成无音频版本（输出到旁边的 <词典名>_无音频）
 python mdfix.py noaudio "D:\fixed\旺文社古語辞典"
+
+:: 按 MDX 头部 Title 重命名词典文件夹与配套文件（先看计划）
+python mdfix.py rename "D:\fixed" --dry-run
+
+:: 执行重命名并输出对照表
+python mdfix.py rename "D:\fixed" --report "D:\fixed\rename_map.csv"
 ```
 
 ## 修复模式
@@ -129,6 +136,24 @@ python mdfix.py noaudio "D:\fixed" --out "D:\noaudio"
 
 可用 `--out`、`--overwrite`、`--dry-run`。
 
+## 词典重命名（rename）
+
+```bat
+python mdfix.py rename "D:\fixed"
+python mdfix.py rename "D:\fixed\OKG11.J_fixed" --dry-run
+python mdfix.py rename "D:\fixed" --report "D:\rename_map.csv"
+```
+
+`rename` 沿用此前 109 本词典重命名的做法：读取 MDX 头部 `Title` 作为词典原名，并同步重命名目录与配套文件。
+
+- **目录 + 文件一起改**：目录改为词典原名；`<旧词干>.mdx`、`.mdd`、`.1.mdd`、`.css`、`.png` 等所有同词干文件同步改名，`style.css`、`settings.ini` 等共享文件不动。
+- **非法字符替换**：Windows 不允许的 `\ / : * ? " < > |` 转为全角近似字符；控制字符删除、连续空白合并、首尾空格与点去除；`CON` 等保留名加 `_` 前缀；名称最长 120 字符。
+- **重复词典名**：同一批中出现相同 `Title` 时，用旧目录名中 `--` 之前的部分作为标签，生成 `标题（标签）`（如 `西和中辞典（Espanol）`）。
+- **变体后缀**：`<旧名>_fixed` 的 `_fixed` 去掉；`<旧名>_slim` / `<旧名>_无音频` 保留 `_slim` / `_无音频` 后缀，并同步改名 `<目录名>.css` 兼容镜像。
+- **幂等与安全**：已经是词典原名（包括已加 `（标签）` 的名称）的目录再次运行会跳过；目录已有多个 `.mdx`、目标目录/文件已存在或重命名冲突时报错并保持原状，不覆盖已有文件。
+
+可用 `--dry-run` 只查看计划，`--report FILE` 导出 UTF-8-SIG 对照 CSV。
+
 ## 校验
 
 `fix` 默认在转换后运行结构校验 + MDD 资源引用检查，输出类似：
@@ -158,9 +183,10 @@ mdxfix/               核心包：
   mdd.py              MDD 发现、分类、重打包、写 MDD
   slim.py             词典瘦身（删除纯 JS 分卷、剔除 .js、重编号）
   noaudio.py          无音频版本生成
+  rename.py           按 MDX Title 重命名词典目录与配套文件
   discovery.py        递归发现 .mdx、输出目录命名
   modes.py            修复模式预设
-  cli.py              交互向导与 fix / audit / slim / noaudio / modes 子命令
+  cli.py              交互向导与 fix / audit / slim / noaudio / rename / modes 子命令
 convert.py            兼容旧用法的薄壳
 validate.py           兼容旧用法的薄壳
 scripts/collection/   历史批量/后处理脚本
@@ -187,8 +213,9 @@ python -m unittest tests.smoke_real -v
 
 1. 关闭阅读器。
 2. EBWin4：`ファイル(F)` → `辞書の追加`，选择修复后目录中的 `.mdx`。
-3. 确保 `style.css`、`search-result-lists.css`、`<词典名>.css` 和所有 `.mdd` 与 `.mdx` 同目录。
-4. 若列表里还有旧的代码名条目，删除后重新添加。
+3. 如需让 EBWin4 显示词典原名，先运行 `python mdfix.py rename "D:\fixed"`，目录和 `<词典名>.mdx`/`.mdd`/`.css` 会一起改成 MDX `Title`。
+4. 确保 `style.css`、`search-result-lists.css`、`<词典名>.css` 和所有 `.mdd` 与 `.mdx` 同目录。
+5. 若列表里还有旧的代码名条目，删除后重新添加。
 
 更多说明见 [docs/EBWIN4.md](docs/EBWIN4.md)。
 

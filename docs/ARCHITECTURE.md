@@ -91,6 +91,16 @@ MDX 的 key 是查询索引。MONOKAKIDO 导出会把同一个搜索词写成“
 3. 其余文件硬链接/复制，并生成 `<输出目录名>.css` 兼容 EBWin4 目录名个别 CSS；
 4. 默认输出 `<词典名>_无音频`。
 
+## 词典重命名与配套文件
+
+`mdxfix/rename.py` 沿用历史 `rename_tree.py` / `rename_outputs.py` 的提取规则：
+
+- 只读取 MDX 头部（UTF-16LE 的 `Title` 属性），不加载正文；标题缺失时回退到旧 MDX 词干；
+- 过滤非法 Windows 字符（换成全角近似字符）、控制字符，限制长度 120，避开 `CON` 等保留名；
+- 目录改为词典名，并把 `<旧词干>.mdx`、`.mdd`、`.N.mdd`、`.css`、`.png` 等同词干文件同步改名（EBWin4 按词干配对 MDD 与个别 CSS）；
+- 同批同名词典用旧目录名标签消歧为 `标题（标签）`；`_fixed` 后缀去掉，`_slim` / `_无音频` 变体后缀保留，同时重命名 `<目录名>.css` 镜像；
+- 先规划全部改名并检查目标冲突，再用临时名分两阶段执行，失败时回滚；已是目标名的项跳过，因此可重复运行。
+
 ## 模块
 
 | 文件 | 职责 |
@@ -102,9 +112,10 @@ MDX 的 key 是查询索引。MONOKAKIDO 导出会把同一个搜索词写成“
 | `mdxfix/mdd.py` | MDD 分卷发现、JS/音频分类、重打包、写 MDD |
 | `mdxfix/slim.py` | 词典瘦身（删除纯 JS 分卷、剔除 `.js`、重编号） |
 | `mdxfix/noaudio.py` | 无音频版本生成 |
+| `mdxfix/rename.py` | 按 MDX 头部 `Title` 重命名词典目录与配套文件 |
 | `mdxfix/discovery.py` | 递归发现 `.mdx`、输出目录命名 |
 | `mdxfix/modes.py` | 模式预设（阶段开关） |
-| `mdxfix/cli.py` | 交互向导与 `fix` / `audit` / `slim` / `noaudio` / `modes` 子命令 |
+| `mdxfix/cli.py` | 交互向导与 `fix` / `audit` / `slim` / `noaudio` / `rename` / `modes` 子命令 |
 | `convert.py` / `validate.py` | 旧命令行兼容薄壳 |
 
 ## 输出约定

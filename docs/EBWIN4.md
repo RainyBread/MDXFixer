@@ -5,7 +5,7 @@
 1. 关闭 EBWin4。
 2. 打开 `ファイル(F)` → `辞書の追加`。
 3. 选择修复目录中的 `<词典名>.mdx`。
-4. 确认词典列表显示的是文件名（EBWin4 用文件名词干作为词典显示名）。
+4. 确认词典列表显示的是文件名（EBWin4 用文件名词干作为词典显示名）。若目录/文件仍是代码名，先运行 `python mdfix.py rename <目录>`，它会把目录与 `.mdx`/`.mdd`/`.css`/图标一起改为 MDX 头部的 `Title`。
 
 如果之前添加过代码名（如 `OKG11.J`）的旧条目，删除后重新添加新目录，避免重复。
 
@@ -74,4 +74,5 @@ python tools\ebwin4\verify_eblib.py --root "D:\fixed"
 
 **词典瘦身 / 无音频版本**
 - `python mdfix.py slim <词典>`：删除纯 JS 分卷、剔除主 `.mdd` 中的 `.js` 条目并重编号；
-- `python mdfix.py noaudio <词典>`：生成 `<词典名>_无音频`（移除音频分卷与音频控件，其余内容不变）。
+- `python mdfix.py noaudio <词典>`：生成 `<词典名>_无音频`（移除音频分卷与音频控件，其余内容不变）；
+- `python mdfix.py rename <词典或目录>`：按 MDX `Title` 重命名词典目录和配套文件；`--dry-run` 先查看计划。
