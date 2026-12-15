@@ -12,7 +12,7 @@ def _skip_dir(path):
     name = path.name.lower()
     if name in SKIP_DIRS:
         return True
-    if name.endswith("_fixed") or name == "fixed":
+    if name == "fixed" or name.endswith(("_fixed", "_slim", "_无音频")):
         return True
     if name.startswith("_fixed_"):
         return True
@@ -75,6 +75,23 @@ def default_output_dir(mdx, out_root=None):
         base = f"{parent.name}_fixed"
     if not parent.name:
         base = f"{mdx.stem}_fixed"
+    if out_root:
+        return Path(out_root).expanduser() / base
+    return parent.parent / base
+
+
+def default_variant_dir(mdx, suffix, out_root=None):
+    """Default sibling output directory for ``slim`` / ``noaudio`` commands.
+
+    Examples: ``Dict`` -> ``Dict_slim`` or ``Dict_无音频``.  With several MDX
+    files in the same folder the stem is included to avoid collisions.
+    """
+    mdx = Path(mdx)
+    parent = mdx.parent
+    if count_mdx_in(parent) > 1:
+        base = f"{parent.name}_{mdx.stem}{suffix}"
+    else:
+        base = f"{parent.name}{suffix}" if parent.name else f"{mdx.stem}{suffix}"
     if out_root:
         return Path(out_root).expanduser() / base
     return parent.parent / base

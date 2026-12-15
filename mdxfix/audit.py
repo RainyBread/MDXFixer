@@ -6,6 +6,7 @@ import urllib.parse
 
 from mdict_utils.base.readmdict import MDX, MDD
 
+from .mdd import is_js_key, list_mdd_parts
 from .validator import validate
 
 RE_ATTR = re.compile(
@@ -19,11 +20,7 @@ SKIP_SCHEMES = ("entry:", "data:", "http:", "https:", "mailto:", "tel:",
 
 def load_mdd_keys(src_dir, stem):
     """Return (normalized key set, MDD part filenames) for one dictionary."""
-    parts = []
-    for name in os.listdir(src_dir):
-        mm = RE_MDD_PART.match(name)
-        if mm and mm.group("stem").lower() == stem.lower():
-            parts.append(name)
+    parts = [name for _part, name in list_mdd_parts(src_dir, stem)]
     keys = set()
     for name in parts:
         m = MDD(os.path.join(src_dir, name))
@@ -32,6 +29,20 @@ def load_mdd_keys(src_dir, stem):
             keys.add(ks)
             keys.add(ks.lower())
     return keys, parts
+
+
+def mdd_part_flags(src_dir, stem):
+    """Return (total_js_entries, js_only_part_filenames) for one dictionary."""
+    js_entries = 0
+    js_only = []
+    for _part, name in list_mdd_parts(src_dir, stem):
+        m = MDD(os.path.join(src_dir, name))
+        keys = [k.decode("utf-8", "replace") for _off, k in m._key_list]
+        n_js = sum(1 for k in keys if is_js_key(k))
+        js_entries += n_js
+        if keys and n_js == len(keys):
+            js_only.append(name)
+    return js_entries, js_only
 
 
 def ref_paths(value):
@@ -44,7 +55,7 @@ def ref_paths(value):
     if m:
         v = m.group(1)
     if v.startswith("/word/"):
-        return  # EBWin4 search pseudo-link, not a resource
+        return  # legacy EBWin4 search pseudo-link, not a resource
     v = v.split("#", 1)[0].split("?", 1)[0]
     if not v:
         return
@@ -68,8 +79,12 @@ def audit_mdx(fixed_mdx, src_dir, out_dir):
     """Validate one fixed MDX and check every referenced resource."""
     stem = os.path.splitext(os.path.basename(fixed_mdx))[0]
     result = validate(fixed_mdx)
-    mdd_keys, parts = load_mdd_keys(src_dir, stem)
+    mdd_dir = out_dir if list_mdd_parts(out_dir, stem) else src_dir
+    mdd_keys, parts = load_mdd_keys(mdd_dir, stem)
     result["mdd_parts"] = parts
+    js_entries, js_only = mdd_part_flags(mdd_dir, stem)
+    result["mdd_js_entries"] = js_entries
+    result["mdd_js_only_parts"] = js_only
 
     refs = set()
     m = MDX(fixed_mdx)
@@ -86,8 +101,9 @@ def audit_mdx(fixed_mdx, src_dir, out_dir):
         if not name.lower().endswith(".css"):
             continue
         try:
-            css = open(os.path.join(out_dir, name), encoding="utf-8",
-                       errors="replace").read()
+            with open(os.path.join(out_dir, name), encoding="utf-8",
+                      errors="replace") as fh:
+                css = fh.read()
         except OSError:
             continue
         for mm in RE_CSS_URL.finditer(css):

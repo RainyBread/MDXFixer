@@ -24,10 +24,16 @@ class CliTests(unittest.TestCase):
         self.assertIn("full", p.stdout)
         self.assertIn("blank", p.stdout)
 
+    def test_new_features_visible(self):
+        p = self.run_cli("--help")
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("slim", p.stdout)
+        self.assertIn("noaudio", p.stdout)
+
     def test_version(self):
         p = self.run_cli("--version")
         self.assertEqual(p.returncode, 0)
-        self.assertIn("0.2.0", p.stdout)
+        self.assertIn("0.3.0", p.stdout)
 
 
 if __name__ == "__main__":

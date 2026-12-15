@@ -7,8 +7,8 @@
 ```text
 词典目录/
   词典.mdx          正文、@@@LINK 别名、JS 搜索占位
-  词典.mdd          主资源包
-  词典.1.mdd ...    分卷资源包（图片/音频/字体/PDF）
+  词典.mdd          主资源包（字体/图片/附录资源，原导出还混有搜索 JS）
+  词典.1.mdd ...    分卷资源包（音频/图片/字体/PDF 或纯 JS 分卷）
   style.css         正文样式
   词典.css          EBWin4 词典个别 CSS 兜底
   *.css             附录、结果列表等共享样式
@@ -31,13 +31,12 @@ MDX 的 key 是查询索引。MONOKAKIDO 导出会把同一个搜索词写成“
 5. `transform()`：按模式清理 HTML、重写 `entry://` 链接。
 6. `recover_stubs()`：用正文 key 的表面形式、英文对译标签、拉丁词形变化恢复占位词；
    一个候选 → 别名，多个候选 → 静态结果页。
-7. `resolve_leftover_hrefs()`：处理剩余链接；可恢复的转 `/word/` 搜索链接/结果页，
+7. `resolve_leftover_hrefs()`：处理剩余链接；可恢复的转为标准 `entry://` 链接/结果页，
    无法恢复的转为普通 `<span>`，避免点击后出现空结果。
-8. `add_multi_link_pages()` / `add_link_aliases()`：补齐结果页；仅对超过 256 字符的
-   目标保留 `@@@LINK` 回退别名。
+8. `add_multi_link_pages()` / `add_link_aliases()`：补齐结果页与特殊目标的 `@@@LINK` 别名。
 9. `build_css()` / `write_mdx()` / `link_resources()`：写 MDX，复制/硬链接 MDD、CSS、图标。
 
-## EBWin4 `/word/` 搜索链接
+## 跨阅读器 `entry://` 链接
 
 原文链接可能是：
 
@@ -48,36 +47,68 @@ MDX 的 key 是查询索引。MONOKAKIDO 导出会把同一个搜索词写成“
 转换后：
 
 ```html
-<a href="/word/%61%62%73%6F%72%62%69%6E%67%20%28%35%32%29">...</a>
+<a href="entry://absorbing (52)">...</a>
+<a href="entry://A &amp; B">...</a>
+<a href="entry://Adam’s apple">...</a>   <!-- 另有 @@@LINK=Adam's apple 别名记录 -->
 ```
 
-`/word/` 是 EBWin4 的伪协议：点击后 EBWin4 对目标词执行检索，检索框/标题显示目标词
-（如 `absorbing (52)`），而不是内部别名哈希。目标必须**逐字节**百分号编码（包括 ASCII
-字母），因为 EBWin4 只在字符串以 `%` 开头时调用 `Uri.UnescapeDataString`。
+规则见 `mdxfix/links.py`：
 
-超过 256 字符的目标会被 EBWin4 的 `DoSearch` 忽略，这种极少数情况回退为
-`entry://mk-link-<hash>` + `@@@LINK`。当前 109 本词典的目标均在 256 字符以内。
+- **不再输出 `/word/`**（EBWin4 专用，GoldenDict/MDict 无法跳转）。
+- EBWin4 的 `bword` 分支不做百分号解码，因此安全目标以原始 Unicode 写入 `entry://`；
+  HTML 属性只用命名实体 `&amp; &quot; &lt; &gt;` 转义（不用 `&#...;`，因为 GoldenDict 的正则遇 `#` 截断）。
+- 含 `'`、`#`、`?`、`%`、`\` 或控制字符的目标会破坏 EBWin4 正则 / JavaScript 字符串或
+  GoldenDict URL/正则解析，因此生成近似全角字符的安全别名键（`'`→`’`、`#`→`＃`、
+  `?`→`？`、`%`→`％`、`\`→`＼`；冲突加 `（2）` 后缀），并用 `@@@LINK=` 指向原正文。
+  超过 256 字符的目标回退为 `mk-ref-<hash>` 别名。
+- 别名键会避开所有原始 MDX key，确保不会覆盖真实词条。
 
-## MDD 资源
+## MDD 资源与安全清理
 
 文章中的资源路径（如 `graphics/foo.svg`、`sound://audio/x.aac`、`fonts/system/x.otf`）会
 按 MDD 内部路径（反斜杠、无前导斜杠）检查。`sound://` 是 MDict 的音频 scheme，EBWin4
 原生支持；资源实际存放于 `.mdd` 分卷。
+
+`mdxfix/mdd.py` 提供 MDD 发现、分类与重打包：
+
+- MDD 编号约定：`<词典名>.mdd` 为主卷，`<词典名>.1.mdd`、`.2.mdd` … 为数字分卷，
+  阅读器按顺序加载，因此删除分卷后必须连续重编号。
+- `write_mdd()` / `repack_mdd()` 绕过 `mdict-utils` 写 MDD 时逐条读取整个 blob 的 O(n²) 问题，
+  并在重打包后逐条回读比对 MD5，保证保留资源字节不变。
+
+`mdxfix/slim.py`（**词典瘦身**）：
+
+1. 删除所有条目均为 `.js` 的数字分卷；
+2. 从主 `.mdd` 及其他混有 `.js` 的保留分卷剔除全部 `.js` 条目；
+3. 剩余数字分卷连续重编号；
+4. 默认输出 `<词典名>_slim`，`--in-place` 原地修改。
+
+`mdxfix/noaudio.py`（**无音频版本**）：
+
+1. 从 MDX 移除 `sound://` 音频 `<a>`、`audio-stop-button`、`audio-play-button` 和音频
+   “unavailable”占位（保留普通不可用文本 span 及其他记录原样）；
+2. 跳过纯音频 MDD 分卷，或从混有音频的保留分卷剔除音频条目，并重编号；
+3. 其余文件硬链接/复制，并生成 `<输出目录名>.css` 兼容 EBWin4 目录名个别 CSS；
+4. 默认输出 `<词典名>_无音频`。
 
 ## 模块
 
 | 文件 | 职责 |
 |---|---|
 | `mdxfix/converter.py` | 读取、去重、链接重写、占位恢复、写 MDX/MDD 配套 |
+| `mdxfix/links.py` | 跨阅读器 `entry://` 转义规则、不安全字符判定、安全别名 |
 | `mdxfix/validator.py` | 结构校验（重复 key、别名、href、残留标记） |
-| `mdxfix/audit.py` | 在 validator 之上检查 MDD 资源引用 |
-| `mdxfix/discovery.py` | 递归发现 `.mdx`、计算默认输出目录 |
+| `mdxfix/audit.py` | 在 validator 之上检查 MDD 资源引用与 MDD JS 条目 |
+| `mdxfix/mdd.py` | MDD 分卷发现、JS/音频分类、重打包、写 MDD |
+| `mdxfix/slim.py` | 词典瘦身（删除纯 JS 分卷、剔除 `.js`、重编号） |
+| `mdxfix/noaudio.py` | 无音频版本生成 |
+| `mdxfix/discovery.py` | 递归发现 `.mdx`、输出目录命名 |
 | `mdxfix/modes.py` | 模式预设（阶段开关） |
-| `mdxfix/cli.py` | 交互向导与 `fix` / `audit` / `modes` 子命令 |
+| `mdxfix/cli.py` | 交互向导与 `fix` / `audit` / `slim` / `noaudio` / `modes` 子命令 |
 | `convert.py` / `validate.py` | 旧命令行兼容薄壳 |
 
 ## 输出约定
 
 - 输出 MDX 文件名与输入相同，因此 MDD 分卷、`<词典名>.css`、图标仍按词干配对。
 - `style.css` 与 `<词典名>.css` 始终写在输出目录。
-- MDD 优先硬链接（同卷），不能硬链接时复制；源文件不变。
+- MDD 优先硬链接（同卷），不能硬链接时复制；源文件不变（`slim --in-place` 除外）。

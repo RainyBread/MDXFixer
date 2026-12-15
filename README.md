@@ -1,13 +1,15 @@
 # mdfix — MDX 词典修复工具
 
-用于批量修复 MONOKAKIDO 导出的 MDX 词典在 EBWin4 中的常见问题：
+用于批量修复 MONOKAKIDO 导出的 MDX 词典在 EBWin4 / GoldenDict / MDict 类阅读器中的常见问题：
 
 - 查询后空白页：同一词条键下同时存在 JS 搜索占位和正文，先命中了占位记录；
 - 内部跳转失效：`entry://` 链接包含日文/中文，或被百分号编码；
 - 搜索占位词无法命中：`data-mk-search-query` / `data-mk-search-route` 记录依赖 JS；
-- 样式/资源：`style.css`、`<词典名>.css`、`.mdd` 图片/音频/字体需要与 MDX 同目录配对。
+- 样式/资源：`style.css`、`<词典名>.css`、`.mdd` 图片/音频/字体需要与 MDX 同目录配对；
+- **词典瘦身**：删除已无引用的纯 JS 分卷，从主 `.mdd`（及其他保留分卷）剔除全部 `.js` 条目并重编号；
+- **无音频版本**：生成 `<词典名>_无音频`，移除音频分卷与 MDX 中的音频控件。
 
-工具只读取原词典，修复结果写入新目录，不修改源文件。
+工具只读取原词典，修复结果写入新目录，不修改源文件（`slim --in-place` 为显式原地模式）。
 
 ## 环境
 
@@ -51,20 +53,36 @@ python mdfix.py fix "D:\dicts" --mode blank --dry-run
 
 :: 校验已有词典（不写出）
 python mdfix.py audit "D:\fixed"
+
+:: 词典瘦身（输出到旁边的 <词典名>_slim）
+python mdfix.py slim "D:\fixed\旺文社古語辞典"
+
+:: 词典瘦身（原地修改源目录，谨慎使用）
+python mdfix.py slim "D:\fixed\旺文社古語辞典" --in-place
+
+:: 生成无音频版本（输出到旁边的 <词典名>_无音频）
+python mdfix.py noaudio "D:\fixed\旺文社古語辞典"
 ```
 
 ## 修复模式
 
 | 模式 | 名称 | 处理内容 |
 |---|---|---|
-| `full` | 全面修复（推荐） | 去重/丢 JS 占位、内部链接改为 `/word/`、恢复占位词、清理脚本/工具栏、CSS/资源 |
-| `index` | 修索引 | 去重/丢占位、内部链接改为 `/word/`、恢复占位词；保留原页面脚本与样式 |
+| `full` | 全面修复（推荐） | 去重/丢 JS 占位、内部链接改写为 GoldenDict/MDict/EBWin4 兼容的 `entry://`、恢复占位词、清理脚本/工具栏、CSS/资源 |
+| `index` | 修索引 | 去重/丢占位、内部链接改写为兼容 `entry://`、恢复占位词；保留原页面脚本与样式 |
 | `blank` | 修空白 | 只去重并丢弃 JS 搜索占位，正文 HTML 原样保留 |
-| `links` | 仅修内部链接 | 去重后把 `entry://` 跳转改为 EBWin4 可检索的 `/word/` 链接 |
+| `links` | 仅修内部链接 | 去重后把 `entry://` 跳转改写为兼容 `entry://` 链接 |
 | `css` | 仅修样式 | 去重后清理脚本、工具栏和 `shortcut.css` 引用 |
 | `audit` | 仅校验 | 只检查，不写出 |
 
 详细说明见 [docs/MODES.md](docs/MODES.md)。
+
+### 内部链接方案（跨阅读器）
+
+内部跳转不再使用 EBWin4 专用的 `/word/` 伪协议，而是使用标准 MDict `entry://`：
+
+- 安全目标直接写原始词条（仅用命名实体转义 `& " < >`，不做百分号编码）：EBWin4 的 `bword` 不进行百分号解码，GoldenDict/MDict 则按标准 `entry://` 处理；
+- 含 `'`、`#`、`?`、`%`、`\` 等会破坏某一阅读器解析的极少数目标，使用近似全角字符的安全别名键（如 `Adam's apple → Adam’s apple`）并通过 `@@@LINK=` 指向原正文；超长目标回退为 `mk-ref-<hash>`。
 
 ### 输出目录
 
@@ -80,31 +98,75 @@ python mdfix.py audit "D:\fixed"
 
 已存在的输出目录默认跳过；加 `--overwrite` 覆盖。`--dry-run` 只打印计划。
 
+## 词典瘦身（slim）
+
+```bat
+python mdfix.py slim "D:\fixed\旺文社古語辞典"
+python mdfix.py slim "D:\fixed" --out "D:\slimmed"
+python mdfix.py slim "D:\fixed\旺文社古語辞典" --in-place
+```
+
+处理内容（不改动任何正文/图片/音频/字体）：
+
+1. 删除所有条目均为 `.js` 的数字分卷（如 `.1.mdd` / `.2.mdd` / `.3.mdd`）；
+2. 从主 `<词典名>.mdd`（以及任何混有 `.js` 的保留分卷）中剔除全部 `.js` 条目并重新打包，逐个保留资源做 MD5 校验；
+3. 把剩余数字分卷重编号为连续的 `.1.mdd`、`.2.mdd` …（MDict 阅读器按顺序加载分卷）。
+
+默认输出到 `<词典名>_slim`；`--in-place` 原地删除/重打包源目录。支持 `--dry-run` 查看计划、`--overwrite` 覆盖已有输出目录。
+
+## 无音频版本（noaudio）
+
+```bat
+python mdfix.py noaudio "D:\fixed\大辞泉"
+python mdfix.py noaudio "D:\fixed" --out "D:\noaudio"
+```
+
+生成 `<词典名>_无音频` 目录：
+
+1. 移除 MDX 中的 `sound://` 音频 `<a>` 链接、音频停止/播放占位控件（其他记录逐字节保留）；
+2. 跳过纯音频 MDD 分卷（或从混有音频的分卷中剔除音频条目），剩余数字分卷连续重编号；
+3. 同目录其他文件（MDX、CSS、图标、settings 等）硬链接或复制，并额外生成 `<输出目录名>.css` 兼容 EBWin4 按目录名加载的词典个别 CSS。
+
+可用 `--out`、`--overwrite`、`--dry-run`。
+
 ## 校验
 
-`fix` 默认在转换后运行结构校验 + MDD 资源引用检查，输出：
+`fix` 默认在转换后运行结构校验 + MDD 资源引用检查，输出类似：
 
 ```text
-records=... articles=... aliases=... dup=0 alias_miss=0 href_miss=0 nonascii=0 res_miss=0
+records=... articles=... aliases=... dup=0 alias_miss=0 href_miss=0 unsafe_href=0 word_href=0 mk_link=0 mdd_js=0 res_miss=0
 ```
 
 `audit` 也可以单独校验原词典或修复后的词典：
 
 ```bat
 python mdfix.py audit "D:\dicts\旺文社古語辞典\旺文社古語辞典.mdx"
+python mdfix.py audit --strict "D:\fixed\旺文社古語辞典"
 ```
+
+`--strict` 按 `full` 模式标准额外检查悬空/不安全 `entry://`、遗留 `/word/`、`mk-link` 链接。
 
 ## 仓库结构
 
 ```text
 mdfix.py              CLI 启动器（python mdfix.py）
-mdxfix/              核心包：converter / validator / audit / discovery / CLI
+mdxfix/               核心包：
+  converter.py        读取、去重、链接重写、占位恢复、写 MDX/MDD 配套
+  links.py            跨阅读器 entry:// 链接规则与安全别名
+  validator.py        结构校验（重复 key、别名、href、残留标记）
+  audit.py            结构校验 + MDD 资源引用检查
+  mdd.py              MDD 发现、分类、重打包、写 MDD
+  slim.py             词典瘦身（删除纯 JS 分卷、剔除 .js、重编号）
+  noaudio.py          无音频版本生成
+  discovery.py        递归发现 .mdx、输出目录命名
+  modes.py            修复模式预设
+  cli.py              交互向导与 fix / audit / slim / noaudio / modes 子命令
 convert.py            兼容旧用法的薄壳
 validate.py           兼容旧用法的薄壳
-scripts/collection/   本次 109 本 MONOKAKIDO 词典的批量/后处理脚本
+scripts/collection/   历史批量/后处理脚本
 tools/analysis/       勘查与分析脚本
 tools/ebwin4/         可选的 EBWin4/EBLibCLR 验证工具
-docs/                 架构、模式、EBWin4 使用与本次修复记录
+docs/                 架构、模式、EBWin4 使用与历史修复记录
 tests/                单元测试与可选真实词典冒烟测试
 ```
 
@@ -121,10 +183,10 @@ set MDFIX_TEST_MDX=..\Japanese dictionaries\Thesaurus\BUREIGO.J\BUREIGO.J.mdx
 python -m unittest tests.smoke_real -v
 ```
 
-## EBWin4 使用
+## EBWin4 / GoldenDict 使用
 
-1. 关闭 EBWin4。
-2. `ファイル(F)` → `辞書の追加`，选择修复后目录中的 `.mdx`。
+1. 关闭阅读器。
+2. EBWin4：`ファイル(F)` → `辞書の追加`，选择修复后目录中的 `.mdx`。
 3. 确保 `style.css`、`search-result-lists.css`、`<词典名>.css` 和所有 `.mdd` 与 `.mdx` 同目录。
 4. 若列表里还有旧的代码名条目，删除后重新添加。
 
@@ -135,6 +197,6 @@ python -m unittest tests.smoke_real -v
 - 原 MONOKAKIDO 的动态全文/例句搜索没有完整移植；能静态恢复的已转为别名或结果页。
 - 竖排 JS 被移除后，部分竖排词典可能显示为横排。
 - 少量非 ASCII 锚点保持原样，个别可能定位不到。
+- 含 `' # ? % \` 等特殊字符的极少链接使用近似全角别名，检索框/标题会显示近似字符（正文一致）。
 - EBWin4 的 EBLibCLR 在某些图片/音频条目上调用 `GetText()` 会崩溃；验证脚本只做打开和精确检索，不读取正文。
-- 内部链接使用 EBWin4 专用的 `/word/` 伪协议；GoldenDict/MDict 等其他阅读器不保证支持该跳转（正文和词条仍可读取）。
 - 本工具面向 MONOKAKIDO 导出格式；其他 MDX 词典可尝试 `blank`/`css`，但内部链接规则可能需要调整。

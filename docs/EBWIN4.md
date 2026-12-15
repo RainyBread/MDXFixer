@@ -68,5 +68,10 @@ python tools\ebwin4\verify_eblib.py --root "D:\fixed"
 - 用 `mdfix.py audit` 查看 `res_miss`。
 
 **点击链接没有反应**
-- `full`/`links` 模式会把可恢复的链接转成 EBWin4 可检索的 `/word/` 链接；
+- `full`/`links` 模式会把可恢复的链接转成跨阅读器兼容的标准 `entry://` 链接（EBWin4、GoldenDict、MDict 均可跳转）；
+- 含 `' # ? % \` 的极少数目标通过近似全角别名 + `@@@LINK=` 指向正文；
 - 无法恢复的链接会被转为普通文本，避免出现空查询页。
+
+**词典瘦身 / 无音频版本**
+- `python mdfix.py slim <词典>`：删除纯 JS 分卷、剔除主 `.mdd` 中的 `.js` 条目并重编号；
+- `python mdfix.py noaudio <词典>`：生成 `<词典名>_无音频`（移除音频分卷与音频控件，其余内容不变）。

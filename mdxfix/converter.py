@@ -6,7 +6,8 @@ The pipeline is selected by a repair mode (see :mod:`mdxfix.modes`):
   * de-duplicate keys, keeping article/link records over JS search stubs;
   * optionally clean scripts, toolbars, templates and shortcut.css links;
   * optionally rewrite entry:// hrefs (including percent-encoded Japanese
-    keys) to deterministic ASCII alias keys backed by @@@LINK records;
+    keys) to cross-reader entry:// hrefs, generating safe @@@LINK aliases
+    only for target keys that break reader link parsing;
   * optionally recover stub-only search keys as aliases or result pages;
   * write style.css and <stem>.css next to the output MDX.
 
@@ -29,6 +30,9 @@ import zlib
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 from mdict_utils.base.readmdict import MDX
 from mdict_utils.writer import MDictWriter
+
+from .links import (MAX_ENTRY_KEY_LEN, escape_href_attr, hash_alias,
+                    is_unsafe_entry_target, lookalike_alias)
 
 ART_PREFIX = b'<link rel="stylesheet" href="monokakido-search/shortcut.css"'
 STUBQ = b"<div data-mk-search-query"
@@ -139,15 +143,6 @@ def xml_attr_escape(s):
     return s.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
 
 
-def ebwin4_search_path(key):
-    """Return an EBWin4 ``/word/`` path that survives bword2 unescaping.
-
-    EBWin4 only calls Uri.UnescapeDataString when the value starts with '%',
-    so every UTF-8 byte must be percent-encoded (not just special chars).
-    """
-    return "/word/" + "".join(f"%{b:02X}" for b in key.encode("utf-8"))
-
-
 class Converter:
     def __init__(self, mdx_path, out_dir, css_extra=(), keep_fonts=True, verbose=True,
                  record_size=512 * 1024, key_size=128 * 1024):
@@ -162,6 +157,7 @@ class Converter:
         self.missing_targets = collections.Counter()
         self.extra_files = []
         self.link_alias = {}
+        self._link_used = set()
         self.eng_forms = collections.defaultdict(set)
 
     def log(self, msg):
@@ -281,16 +277,40 @@ class Converter:
 
     # -- link aliases ----------------------------------------------------
     def link_alias_key(self, article_key):
+        """Return a unique, reader-safe alias key for an unsafe target key.
+
+        Readable look-alike aliases (for example ``Adam’s apple``) are
+        preferred; keys that are too long still fall back to ``mk-ref-<hash>``.
+        """
         if article_key in self.link_alias:
             return self.link_alias[article_key]
-        h = hashlib.blake2b(article_key.encode("utf-8"), digest_size=8).hexdigest()
-        key = f"mk-link-{h}"
-        i = 2
-        while key.encode("utf-8") in self.records:
-            key = f"mk-link-{h}-{i}"
-            i += 1
-        self.link_alias[article_key] = key
-        return key
+        if not hasattr(self, "_link_used"):
+            self._link_used = set()
+        if not self._link_used:
+            self._link_used = (set(getattr(self, "by_key", {}).keys())
+                               | set(getattr(self, "records", {}).keys()))
+        candidate = None
+        base = lookalike_alias(article_key)
+        if base and len(base) <= MAX_ENTRY_KEY_LEN:
+            candidate = base
+            i = 2
+            while candidate.encode("utf-8") in self._link_used:
+                suffix = f"（{i}）"
+                if len(base) + len(suffix) > MAX_ENTRY_KEY_LEN:
+                    candidate = None
+                    break
+                candidate = base + suffix
+                i += 1
+        if candidate is None or is_unsafe_entry_target(candidate):
+            base_hash = hash_alias(article_key)
+            candidate = base_hash
+            i = 2
+            while candidate.encode("utf-8") in self._link_used:
+                candidate = f"{base_hash}-{i}"
+                i += 1
+        self._link_used.add(candidate.encode("utf-8"))
+        self.link_alias[article_key] = candidate
+        return candidate
 
     def resolve_target(self, target):
         """Return final article key (str) or None."""
@@ -306,16 +326,18 @@ class Converter:
             tb = target.encode("utf-8")
 
     def search_href(self, key):
-        """Return the href value for a target key.
+        """Return a GoldenDict/MDict/EBWin4 compatible ``entry://`` href.
 
-        EBWin4's DoSearch ignores queries longer than 256 characters, so such
-        keys keep the legacy opaque @@@LINK alias as a fallback.
+        Safe targets are emitted raw (HTML escaped with named entities only).
+        Targets containing reader-hostile characters are redirected through a
+        generated ``@@@LINK`` alias key.
         """
-        if key and len(key) <= 256:
-            return ebwin4_search_path(key)
         if not key:
             return "#"
-        return "entry://" + self.link_alias_key(key)
+        if is_unsafe_entry_target(key):
+            alias = self.link_alias_key(key)
+            return "entry://" + escape_href_attr(alias)
+        return "entry://" + escape_href_attr(key)
 
     def rewrite_href(self, raw):
         keep = 'href="' + raw + '"'
@@ -360,6 +382,7 @@ class Converter:
 
     def transform(self, clean_runtime=True, clean_css=True, fix_links=True):
         self.link_alias = {}
+        self._link_used = set(self.by_key.keys())
         self.eng_forms = collections.defaultdict(set)
         out = {}
         for k, v in self.records.items():
@@ -508,7 +531,7 @@ class Converter:
     def resolve_leftover_hrefs(self):
         """Give every remaining entry:// link a working target.
 
-        Resolvable targets become EBWin4 ``/word/`` searches; search-like
+        Resolvable targets become standard ``entry://`` links; search-like
         targets become a local result page; anything else is turned into a
         plain span so it cannot produce a blank lookup.
         """

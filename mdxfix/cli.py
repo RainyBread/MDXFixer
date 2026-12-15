@@ -8,8 +8,10 @@ from pathlib import Path
 from . import __version__
 from .audit import audit_mdx
 from .converter import Converter
-from .discovery import default_output_dir, find_mdx
+from .discovery import default_output_dir, default_variant_dir, find_mdx
 from .modes import MODE_ORDER, MODES, get_mode
+from .noaudio import make_noaudio_directory
+from .slim import slim_dictionary
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -35,9 +37,11 @@ def _summary(result):
         f"dup={result.get('duplicate_keys', '?')} "
         f"alias_miss={result.get('missing_alias_targets', '?')} "
         f"href_miss={result.get('missing_entry_hrefs', '?')} "
-        f"word_miss={result.get('missing_word_hrefs', '?')} "
-        f"mk_link={result.get('mk_link_hrefs', '?')} "
-        f"nonascii={result.get('problems', {}).get('nonascii_entry_href', 0)} "
+        f"unsafe_href={result.get('unsafe_entry_hrefs', 0)} "
+        f"word_href={result.get('word_hrefs', 0)} "
+        f"word_miss={result.get('missing_word_hrefs', 0)} "
+        f"mk_link={result.get('mk_link_hrefs', 0)} "
+        f"mdd_js={result.get('mdd_js_entries', 0)} "
         f"res_miss={result.get('missing_resource_refs', '?')}"
     )
 
@@ -56,9 +60,10 @@ def _bad(result, mode_key=None):
     )
     if mode_key in ("full", "index", "links"):
         bad = bad or bool(result.get("missing_entry_hrefs", 0))
+        bad = bad or bool(result.get("unsafe_entry_hrefs", 0))
+        bad = bad or bool(result.get("word_hrefs", 0))
         bad = bad or bool(result.get("missing_word_hrefs", 0))
         bad = bad or bool(result.get("mk_link_hrefs", 0))
-        bad = bad or bool(problems.get("nonascii_entry_href", 0))
     if mode_key in ("full", "css"):
         bad = bad or bool(forbidden)
     return bad
@@ -115,6 +120,123 @@ def _run_fix(paths, mode_key, out_root=None, overwrite=False, dry_run=False,
     return 0 if bad == 0 else 1
 
 
+def _fmt_mb(n):
+    return f"{n / 1e6:.2f}MB"
+
+
+def _run_slim(paths, out_root=None, in_place=False, overwrite=False,
+              dry_run=False, quiet=False):
+    files = find_mdx(paths)
+    if not files:
+        print("未找到 .mdx 文件。", file=sys.stderr)
+        return 1
+    print(f"找到 {len(files)} 本词典；功能：词典瘦身 (slim)")
+    ok = bad = skipped = 0
+    used_out = set()
+    for i, mdx in enumerate(files, 1):
+        out_dir = None if in_place else default_variant_dir(mdx, "_slim", out_root)
+        print(f"\n[{i}/{len(files)}] {mdx}")
+        if in_place:
+            print("  原地瘦身：直接修改源目录中的 MDD 分卷")
+        else:
+            key = str(out_dir).lower()
+            if key in used_out:
+                out_dir = out_dir.with_name(out_dir.name + "_" + mdx.stem)
+                key = str(out_dir).lower()
+            used_out.add(key)
+            print(f"  -> {out_dir}")
+            if out_dir.exists() and not overwrite:
+                print("  输出目录已存在，跳过（使用 --overwrite 覆盖）。")
+                skipped += 1
+                continue
+        if dry_run:
+            print("  dry-run：不写出。")
+        try:
+            st = slim_dictionary(
+                str(mdx.parent), mdx.stem,
+                out_dir=None if in_place else str(out_dir),
+                in_place=in_place, overwrite=overwrite,
+                dry_run=dry_run, verbose=not quiet)
+            if dry_run:
+                print("  计划: 当前 %s；将删除 JS 分卷 %d 个，剔除 JS 条目 %d 个"
+                      % (_fmt_mb(st["old_size"]),
+                         st["js_only_volumes_removed"],
+                         st["js_entries_removed"]))
+            else:
+                print("  结果: %s -> %s，节省 %s；JS 分卷删除 %d 个，JS 条目剔除 %d 个"
+                      % (_fmt_mb(st["old_size"]), _fmt_mb(st["new_size"]),
+                         _fmt_mb(st["saved_bytes"]),
+                         st["js_only_volumes_removed"],
+                         st["js_entries_removed"]))
+            for v in st.get("volumes", []):
+                if v["orig"] != v["final"]:
+                    print(f"  重编号: {v['orig']} -> {v['final']}")
+            ok += 1
+        except Exception as e:
+            bad += 1
+            print(f"  失败：{type(e).__name__}: {e}", file=sys.stderr)
+    print(f"\n完成：成功 {ok}，异常/警告 {bad}，跳过 {skipped}。")
+    return 0 if bad == 0 else 1
+
+
+def _cmd_slim(args):
+    return _run_slim(args.paths, args.out, args.in_place, args.overwrite,
+                     args.dry_run, args.quiet)
+
+
+def _run_noaudio(paths, out_root=None, overwrite=False, dry_run=False,
+                 quiet=False):
+    files = find_mdx(paths)
+    if not files:
+        print("未找到 .mdx 文件。", file=sys.stderr)
+        return 1
+    print(f"找到 {len(files)} 本词典；功能：生成无音频版本 (noaudio)")
+    ok = bad = skipped = 0
+    used_out = set()
+    for i, mdx in enumerate(files, 1):
+        out_dir = default_variant_dir(mdx, "_无音频", out_root)
+        key = str(out_dir).lower()
+        if key in used_out:
+            out_dir = out_dir.with_name(out_dir.name + "_" + mdx.stem)
+            key = str(out_dir).lower()
+        used_out.add(key)
+        print(f"\n[{i}/{len(files)}] {mdx}")
+        print(f"  -> {out_dir}")
+        if out_dir.exists() and not overwrite:
+            print("  输出目录已存在，跳过（使用 --overwrite 覆盖）。")
+            skipped += 1
+            continue
+        if dry_run:
+            print("  dry-run：不写出。")
+        try:
+            st = make_noaudio_directory(
+                str(mdx.parent), mdx.stem, out_dir=str(out_dir),
+                overwrite=overwrite, dry_run=dry_run, verbose=not quiet)
+            if dry_run:
+                print("  计划: 记录 %d，将修改 %d，移除音频锚点 %d；音频分卷删除 %d 个"
+                      % (st.get("records", 0), st.get("records_modified", 0),
+                         st.get("audio_anchors_removed", 0),
+                         st.get("audio_only_volumes_removed", 0)))
+            else:
+                print("  结果: 记录 %d，修改 %d，移除音频锚点 %d；音频分卷删除 %d 个，"
+                      "输出 %s"
+                      % (st.get("records", 0), st.get("records_modified", 0),
+                         st.get("audio_anchors_removed", 0),
+                         st.get("audio_only_volumes_removed", 0),
+                         _fmt_mb(st.get("new_size", 0))))
+            ok += 1
+        except Exception as e:
+            bad += 1
+            print(f"  失败：{type(e).__name__}: {e}", file=sys.stderr)
+    print(f"\n完成：成功 {ok}，异常/警告 {bad}，跳过 {skipped}。")
+    return 0 if bad == 0 else 1
+
+
+def _cmd_noaudio(args):
+    return _run_noaudio(args.paths, args.out, args.overwrite,
+                        args.dry_run, args.quiet)
+
+
 def _cmd_fix(args):
     return _run_fix(args.paths, args.mode, args.out, args.overwrite,
                     args.dry_run, not args.no_audit, args.quiet)
@@ -147,6 +269,7 @@ def _cmd_modes(args):
 def _interactive():
     print(BANNER)
     print("=" * 50)
+    print("提示：词典瘦身请用 `mdfix.py slim`，无音频版本请用 `mdfix.py noaudio`。")
     raw = input("词典位置（.mdx 文件或包含词典的目录，可输入多个用 ; 分隔）：").strip()
     if not raw:
         print("未输入路径。")
@@ -193,8 +316,32 @@ def build_parser():
     p = sub.add_parser("audit", help="校验 MDX（不写出）")
     p.add_argument("paths", nargs="+", help=".mdx 文件或目录")
     p.add_argument("--strict", action="store_true",
-                   help="按 full 模式标准检查 /word/ 与 mk-link 链接")
+                   help="按 full 模式标准检查 unsafe/遗留 /word/ 与 mk-link 链接")
     p.set_defaults(func=_cmd_audit)
+
+    p = sub.add_parser(
+        "slim", help="词典瘦身：删除纯 JS 分卷并剔除主 MDD 中的全部 .js 条目")
+    p.add_argument("paths", nargs="+", help=".mdx 文件或包含词典的目录")
+    p.add_argument("--out", default=None,
+                   help="输出根目录（默认在词典旁生成 <词典名>_slim）")
+    p.add_argument("--in-place", action="store_true",
+                   help="原地修改源词典目录的 MDD 分卷")
+    p.add_argument("--overwrite", action="store_true",
+                   help="覆盖已存在的输出目录")
+    p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
+    p.add_argument("--quiet", action="store_true", help="减少处理日志")
+    p.set_defaults(func=_cmd_slim)
+
+    p = sub.add_parser(
+        "noaudio", help="无音频版本：生成 <词典名>_无音频（移除音频分卷与音频锚点）")
+    p.add_argument("paths", nargs="+", help=".mdx 文件或包含词典的目录")
+    p.add_argument("--out", default=None,
+                   help="输出根目录（默认在词典旁生成 <词典名>_无音频）")
+    p.add_argument("--overwrite", action="store_true",
+                   help="覆盖已存在的输出目录")
+    p.add_argument("--dry-run", action="store_true", help="只显示计划，不写出")
+    p.add_argument("--quiet", action="store_true", help="减少处理日志")
+    p.set_defaults(func=_cmd_noaudio)
 
     p = sub.add_parser("modes", help="列出修复模式")
     p.set_defaults(func=_cmd_modes)

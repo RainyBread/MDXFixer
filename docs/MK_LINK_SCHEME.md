@@ -1,6 +1,10 @@
+> **已废弃（历史记录）**：`/word/` 方案仅 EBWin4 可用，GoldenDict/MDict 不兼容。
+> 现行实现已改为跨阅读器的标准 `entry://` 方案（见 `docs/ARCHITECTURE.md` 与 `mdxfix/links.py`）。
+> 下文仅保留当时 `/word/` 方案的分析记录。
+
 # mk-link 链接方案分析与修复设计
 
-> 实现状态：方案 A 已落地到 `mdxfix/converter.py`。`full`/`index`/`links` 模式现在输出
+> 历史实现状态（已废弃）：方案 A 曾落地到 `mdxfix/converter.py`。`full`/`index`/`links` 模式曾输出
 > `/word/<逐字节百分号编码>` 链接，正常目标不再生成 `mk-link-*`；仅超过 EBWin4 256 字符
 > 查询上限的极少数目标保留 `@@@LINK` 回退别名。验证统计见
 > `docs/COLLECTION_RUN.md` 的 `/word/` 试跑记录。

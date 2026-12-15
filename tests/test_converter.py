@@ -2,12 +2,10 @@ import os
 import sys
 import tempfile
 import unittest
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from mdxfix.converter import (ART_PREFIX, LINK_PREFIX, STUBQ, Converter,
-                              ebwin4_search_path)
+from mdxfix.converter import (ART_PREFIX, LINK_PREFIX, STUBQ, Converter)
 
 
 def make_converter():
@@ -34,20 +32,50 @@ class ChooseRecordsTests(unittest.TestCase):
         self.assertEqual(c.multi_links[b"multi"], ["a", "b"])
 
 
-class SearchPathTests(unittest.TestCase):
-    def test_full_encoding(self):
-        self.assertEqual(
-            ebwin4_search_path("absorbing (52)"),
-            "/word/%61%62%73%6F%72%62%69%6E%67%20%28%35%32%29",
-        )
-        self.assertTrue(ebwin4_search_path("あ").startswith("/word/%E3%81%82"))
+class SearchHrefTests(unittest.TestCase):
+    def test_safe_targets_use_entry_scheme(self):
+        c = make_converter()
+        c.records = {}
+        c.link_alias = {}
+        self.assertEqual(c.search_href("absorbing (52)"), "entry://absorbing (52)")
+        self.assertEqual(c.search_href("あ"), "entry://あ")
+        self.assertEqual(c.search_href("A & B"), "entry://A &amp; B")
+        self.assertEqual(c.search_href('A "B"'), "entry://A &quot;B&quot;")
+        self.assertEqual(c.search_href("x<y>"), "entry://x&lt;y&gt;")
+        self.assertFalse(c.search_href("あ").startswith("/word/"))
+
+    def test_unsafe_targets_get_lookalike_alias(self):
+        c = make_converter()
+        c.records = {}
+        c.link_alias = {}
+        href = c.search_href("Adam's apple")
+        self.assertEqual(href, "entry://Adam\u2019s apple")
+        c.add_link_aliases()
+        self.assertEqual(c.records["Adam\u2019s apple".encode("utf-8")],
+                         b"@@@LINK=Adam's apple")
+        self.assertEqual(c.search_href("100%"), "entry://100\uff05")
+        self.assertEqual(c.search_href("a#b"), "entry://a\uff03b")
+        self.assertEqual(c.search_href("q?z"), "entry://q\uff1fz")
+        self.assertEqual(c.search_href("a\\b"), "entry://a\uff3cb")
+
+    def test_alias_collision_gets_suffix(self):
+        c = make_converter()
+        c.records = {"Adam\u2019s apple".encode("utf-8"): b"existing"}
+        c.link_alias = {}
+        href = c.search_href("Adam's apple")
+        self.assertEqual(href, "entry://Adam\u2019s apple（2）")
 
     def test_long_target_fallback(self):
         c = make_converter()
         c.records = {}
         c.link_alias = {}
-        href = c.search_href("x" * 257)
-        self.assertTrue(href.startswith("entry://mk-link-"))
+        target = "x" * 257
+        href = c.search_href(target)
+        self.assertTrue(href.startswith("entry://mk-ref-"))
+        alias = href[len("entry://"):]
+        c.add_link_aliases()
+        self.assertEqual(c.records[alias.encode("utf-8")],
+                         b"@@@LINK=" + target.encode("utf-8"))
 
 
 class TransformTests(unittest.TestCase):
@@ -62,8 +90,19 @@ class TransformTests(unittest.TestCase):
                                   fix_links=True)
         self.assertNotIn("<script", out)
         self.assertNotIn("mk-article-search", out)
-        self.assertIn('href="/word/%E3%81%82"', out)
-        self.assertEqual(urllib.parse.unquote("/word/%E3%81%82"[6:]), "あ")
+        self.assertIn('href="entry://あ"', out)
+        self.assertNotIn("/word/", out)
+
+    def test_unsafe_rewrite_creates_alias(self):
+        c = make_converter()
+        c.article_keys = {"Adam's apple".encode("utf-8")}
+        c.records = {}
+        c.link_alias = {}
+        s = '<a href="entry://Adam%27s%20apple">x</a>'
+        out = c.transform_article(s, clean_runtime=True, clean_css=True,
+                                  fix_links=True)
+        self.assertIn('href="entry://Adam\u2019s apple"', out)
+        self.assertEqual(c.link_alias["Adam's apple"], "Adam\u2019s apple")
 
     def test_minimal_transform(self):
         c = make_converter()

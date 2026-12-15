@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Structural validation for a converted EBWin4-oriented MDX."""
+"""Structural validation for a converted cross-reader MDX."""
 import collections
+import html
 import os
 import re
 import sys
@@ -10,10 +11,18 @@ import urllib.parse
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 from mdict_utils.base.readmdict import MDX
 
+from .links import is_unsafe_entry_target
+
 HREF = re.compile(r'(?<![-\w])href="([^"]+)"')
 LINK = re.compile(r"<link\b[^>]*>", re.I)
 BAD = ["<script", "data-mk-search-query", "data-mk-search-route",
        "mk-article-search", "data-mk-reader-probe", "data-mk-dynamic-command"]
+
+
+def _entry_target(href):
+    """Return the HTML-unescaped target key of an entry:// href (no fragment)."""
+    raw = href[8:].split("#", 1)[0]
+    return html.unescape(raw)
 
 
 def validate(mdx_path):
@@ -55,9 +64,11 @@ def validate(mdx_path):
                     scheme = "relative"
                 hrefs[scheme] += 1
                 if h.startswith("entry://"):
-                    t = h[8:].split("#", 1)[0]
+                    t = _entry_target(h)
                     if not t:
                         problems["empty_entry_href"] += 1
+                    elif is_unsafe_entry_target(t):
+                        problems["unsafe_entry_href"] += 1
             for tag in LINK.findall(s):
                 mm = re.search(r'href="([^"]+)"', tag)
                 if mm:
@@ -69,24 +80,22 @@ def validate(mdx_path):
     word_hrefs = 0
     mk_link_hrefs = 0
     # second pass for href targets (needs full key set)
-    keyset = set(keys)
+    keyset = {k.decode("utf-8", "replace") for k in keys}
     for k, v in m.items():
         if v.startswith(b"@@@LINK="):
             continue
         s = v.decode("utf-8", "replace")
         for h in HREF.findall(s):
             if h.startswith("entry://"):
-                t = h[8:].split("#", 1)[0]
+                t = _entry_target(h)
                 if t.startswith("mk-link-"):
                     mk_link_hrefs += 1
-                if t.encode("utf-8") not in keyset:
+                if t not in keyset:
                     missing_href += 1
-                elif any(ord(c) > 127 for c in t):
-                    problems["nonascii_entry_href"] += 1
             elif h.startswith("/word/"):
                 word_hrefs += 1
-                t = urllib.parse.unquote(h[6:])
-                if t.encode("utf-8") not in keyset:
+                t = urllib.parse.unquote(html.unescape(h[6:]))
+                if t not in keyset:
                     missing_word_href += 1
     d = os.path.dirname(mdx_path)
     out = {
@@ -106,6 +115,7 @@ def validate(mdx_path):
         "word_hrefs": word_hrefs,
         "missing_word_hrefs": missing_word_href,
         "mk_link_hrefs": mk_link_hrefs,
+        "unsafe_entry_hrefs": problems.get("unsafe_entry_href", 0),
         "href_schemes": dict(hrefs),
         "stylesheet_links": dict(css_files),
         "problems": dict(problems),
